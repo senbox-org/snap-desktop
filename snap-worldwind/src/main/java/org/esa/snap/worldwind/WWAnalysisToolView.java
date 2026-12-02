@@ -63,6 +63,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.beans.PropertyVetoException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -192,6 +193,7 @@ public class WWAnalysisToolView extends WWBaseToolView implements WWView {
             // Put the pieces together.
             toolBar = new AnalysisToolBar(getWwd(), productLayer, imageLayer, globeCursorSync, getWWLayers());
             toolBar.setFlyToAction(this::flyToSelection);
+            toolBar.setTourTarget(() -> tourBoundary(selectedView, getSelectedProduct(), openProducts(null)));
             if (imageLayer != null) {
                 pixelValueStatus = new PixelValueStatus(imageLayer::getShownRasters);
                 wwjPanel.addStatusComponent(pixelValueStatus);
@@ -369,7 +371,59 @@ public class WWAnalysisToolView extends WWBaseToolView implements WWView {
     private void updateFlyTo() {
         if (toolBar != null) {
             toolBar.setFlyToEnabled(canFlyTo(selectedView, getSelectedProduct()));
+            updateTour(null);
         }
+    }
+
+    /**
+     * @param closing a product being closed, no longer toured; may be null
+     */
+    private void updateTour(final Product closing) {
+        if (toolBar != null) {
+            toolBar.setTourAvailable(tourBoundary(selectedView, getSelectedProduct(), openProducts(closing)) != null);
+        }
+    }
+
+    private static Product[] openProducts(final Product closing) {
+        final SnapApp app = SnapApp.getDefault();
+        if (app == null) {
+            return new Product[0];
+        }
+        final List<Product> products = new ArrayList<>();
+        for (Product product : app.getProductManager().getProducts()) {
+            if (product != closing) {
+                products.add(product);
+            }
+        }
+        return products.toArray(new Product[0]);
+    }
+
+    /**
+     * The boundary the tour goes to: that of the selected image view's product, or else of the selected product, or
+     * else of the first open product that has one. SNAP's selected product is null while this view is the active
+     * window (e.g. right after a click on its toolbar), so the tour does not depend on it.
+     *
+     * @return the boundary (see {@link #boundaryOf}), or null if no product has one
+     */
+    static GeoPos[] tourBoundary(final ProductSceneView view, final Product selected, final Product[] open) {
+        final List<Product> candidates = new ArrayList<>();
+        if (view != null && view.getRaster() != null) {
+            candidates.add(view.getRaster().getProduct());
+        }
+        candidates.add(selected);
+        if (open != null) {
+            candidates.addAll(Arrays.asList(open));
+        }
+        for (Product product : candidates) {
+            if (product == null) {
+                continue;
+            }
+            final GeoPos[] boundary = boundaryOf(product);
+            if (boundary != null) {
+                return boundary;
+            }
+        }
+        return null;
     }
 
     /**
@@ -581,6 +635,7 @@ public class WWAnalysisToolView extends WWBaseToolView implements WWView {
     @Override
     public void setProducts(final Product[] products) {
         super.setProducts(products);
+        updateTour(null);
         applyHiddenProducts();
         if (terrainNotice != null && getWwd() != null) {
             for (Product product : products) {
@@ -592,6 +647,7 @@ public class WWAnalysisToolView extends WWBaseToolView implements WWView {
     @Override
     public void removeProduct(final Product product) {
         super.removeProduct(product);
+        updateTour(product);
         if (terrainNotice != null) {
             terrainNotice.removeProduct(product);
         }

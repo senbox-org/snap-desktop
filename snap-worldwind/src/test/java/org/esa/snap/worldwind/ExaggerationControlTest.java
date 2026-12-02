@@ -43,7 +43,10 @@ public class ExaggerationControlTest {
         when(sceneController.getVerticalExaggeration()).thenReturn(1.0);
         final AtomicInteger redraws = new AtomicInteger();
         final ExaggerationControl control = new ExaggerationControl(sceneController, redraws::incrementAndGet);
-        assertEquals(1.0, control.get(), 0);
+        // SNAP's default, not WorldWind's 1.0, applied to the globe as soon as the control exists
+        assertEquals(ExaggerationControl.DEFAULT, control.get(), 0);
+        assertEquals(3.0, control.get(), 0);
+        verify(sceneController).setVerticalExaggeration(3.0);
 
         SwingUtilities.invokeAndWait(() -> {
             control.set(12);

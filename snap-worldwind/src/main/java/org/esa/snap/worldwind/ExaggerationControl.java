@@ -39,6 +39,11 @@ final class ExaggerationControl {
      */
     static final double MIN = 0.0;
     static final double MAX = 10.0;
+    /**
+     * The exaggeration a new globe starts with. WorldWind's own default is 1, which leaves most terrain hard to see
+     * at the scales products are viewed at.
+     */
+    static final double DEFAULT = 3.0;
     // slider steps per unit of exaggeration: 0..100 is 0..10 in steps of 0.1
     private static final int STEPS = 10;
 
@@ -58,12 +63,15 @@ final class ExaggerationControl {
     ExaggerationControl(final SceneController sceneController, final Runnable redraw) {
         this.sceneController = sceneController;
         this.redraw = redraw;
-        this.value = clamp(sceneController != null ? sceneController.getVerticalExaggeration() : 1.0);
+        this.value = DEFAULT;
+        if (sceneController != null) {
+            sceneController.setVerticalExaggeration(value);
+        }
     }
 
     static double clamp(final double v) {
         if (Double.isNaN(v)) {
-            return 1.0;
+            return DEFAULT;
         }
         return Math.max(MIN, Math.min(MAX, v));
     }

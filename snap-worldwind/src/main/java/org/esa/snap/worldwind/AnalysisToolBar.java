@@ -21,10 +21,12 @@ import gov.nasa.worldwind.awt.WorldWindowGLCanvas;
 import gov.nasa.worldwind.event.RenderingEvent;
 import gov.nasa.worldwind.event.RenderingListener;
 import gov.nasa.worldwind.layers.Layer;
+import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.rcp.util.Dialogs;
 import org.esa.snap.ui.SnapFileChooser;
 import org.esa.snap.ui.UIUtils;
+import org.esa.snap.ui.tool.ToolButtonFactory;
 import org.esa.snap.worldwind.layers.DefaultProductLayer;
 import org.esa.snap.worldwind.layers.ProductImageLayer;
 import org.esa.snap.worldwind.layers.TileStatsLayer;
@@ -33,6 +35,8 @@ import org.esa.snap.worldwind.preferences.WorldWindPreferences;
 
 import javax.imageio.ImageIO;
 import javax.swing.AbstractButton;
+import javax.swing.Icon;
+import javax.swing.ImageIcon;
 import javax.swing.JComponent;
 import javax.swing.JFileChooser;
 import javax.swing.JMenuItem;
@@ -69,6 +73,7 @@ class AnalysisToolBar extends JToolBar {
     static final String ADD_DATA = "addData";
     static final String EXAGGERATION = "verticalExaggeration";
     static final String FLY_TO = "flyTo";
+    static final String TOUR = "tour";
     static final String SCREENSHOT = "screenshot";
     static final String LAYER_CONTROL_PREFIX = "layerControl:";
     static final String DEBUG_OVERLAY = "debugOverlay";
@@ -128,6 +133,16 @@ class AnalysisToolBar extends JToolBar {
     private final AbstractButton flyTo;
     private final ExaggerationControl exaggeration;
     private Runnable flyToAction;
+    private final AbstractButton tourButton;
+    private final ProductTour tour;
+    private final Icon tourIcon = icon("/org/esa/snap/worldwind/icons/MovieCamera24.png");
+    private final Icon homeIcon = icon("/org/esa/snap/worldwind/icons/earth24.png");
+    // the tool button's highlighted icon under the mouse, swapped with the icon: else the hover shows the other one
+    private final Icon tourRolloverIcon = rollover(tourIcon);
+    private final Icon homeRolloverIcon = rollover(homeIcon);
+    private Supplier<GeoPos[]> tourTarget;
+    // whether there is a product with a boundary to tour
+    private boolean tourAvailable;
     // waits for the next frame to save it as a screenshot (EDT; WorldWind calls it on the EDT as well)
     private RenderingListener pendingScreenshot;
     private final MeasureLatch measureLatch = new MeasureLatch(this::isMeasuring);
@@ -193,20 +208,37 @@ class AnalysisToolBar extends JToolBar {
 
         exaggeration = new ExaggerationControl(wwd != null ? wwd.getSceneController() : null,
                                                wwd != null ? wwd::redraw : null);
-        add(PopupButton.create(EXAGGERATION, icon("icons/ZoomIn24V.gif"), "Vertical exaggeration",
+        add(PopupButton.create(EXAGGERATION, icon("/org/esa/snap/worldwind/icons/TerrainExaggeration24.png"),
+                               "Vertical exaggeration",
                                "Vertical exaggeration of the terrain; 0 flattens it", exaggeration::createPanel));
 
+        tour = new ProductTour(wwd);
         flyTo = PopupButton.createButton(icon("icons/ZoomTo24.gif"), "Fly to selection", false);
         flyTo.setName(FLY_TO);
         flyTo.setToolTipText("Fly to selection: the area of the selected image view, or else the selected product");
         // enabled by the view while an image view or a product is selected
         flyTo.setEnabled(false);
         flyTo.addActionListener(e -> {
+            // Fly to takes the camera: a tour in progress ends where it is
+            tour.cancel();
             if (flyToAction != null) {
                 flyToAction.run();
             }
         });
         add(flyTo);
+
+        tourButton = PopupButton.createButton(tourIcon, "Tour", false);
+        tourButton.setName(TOUR);
+        tourButton.addActionListener(e -> {
+            if (tour.isActive()) {
+                tour.returnHome();
+            } else if (tourTarget != null) {
+                tour.start(tourTarget.get());
+            }
+        });
+        tour.addChangeListener(this::updateTourButton);
+        updateTourButton();
+        add(tourButton);
 
         final AbstractButton screenshot = PopupButton.createButton(icon("icons/Export24.gif"), "Screenshot", false);
         screenshot.setName(SCREENSHOT);
@@ -237,28 +269,34 @@ class AnalysisToolBar extends JToolBar {
         }
     }
 
-    private static javax.swing.Icon icon(final String path) {
-        return UIUtils.loadImageIcon(path);
+    private static Icon rollover(final Icon icon) {
+        return icon instanceof ImageIcon ? ToolButtonFactory.createRolloverIcon((ImageIcon) icon) : icon;
+    }
+
+    private static Icon icon(final String path) {
+        // an absolute path is this module's own resource; a relative one is in snap-ui's image folder
+        return path.startsWith("/") ? UIUtils.loadImageIcon(path, AnalysisToolBar.class) : UIUtils.loadImageIcon(path);
     }
 
     /**
-     * A button for the controls of a layer, enabled while the layer shows them: some layers hide their controls
-     * while they have nothing to control.
+     * A button for the controls of a layer, shown only while the layer shows them: some layers hide their controls
+     * while they have nothing to control (the Sentinel-1 OCN layer until an OCN product is open), and their button
+     * must not be on the toolbar then.
      */
     private static AbstractButton createLayerControlButton(final Layer layer, final JPanel panel) {
         final AbstractButton button = PopupButton.create(LAYER_CONTROL_PREFIX + layer.getName(), null,
                                                          layer.getName(), layer.getName() + " settings",
                                                          () -> panel);
-        button.setEnabled(panel.isVisible());
+        button.setVisible(panel.isVisible());
         panel.addComponentListener(new ComponentAdapter() {
             @Override
             public void componentShown(final ComponentEvent e) {
-                button.setEnabled(true);
+                button.setVisible(true);
             }
 
             @Override
             public void componentHidden(final ComponentEvent e) {
-                button.setEnabled(false);
+                button.setVisible(false);
             }
         });
         return button;
@@ -326,6 +364,7 @@ class AnalysisToolBar extends JToolBar {
      * Closes the measure and WMS windows and stops measuring; called when the view closes.
      */
     void dispose() {
+        tour.dispose();
         measureToggle.dispose();
         externalData.disposeWmsDialog();
         dropPendingScreenshot();
@@ -343,6 +382,52 @@ class AnalysisToolBar extends JToolBar {
      */
     void setFlyToEnabled(final boolean enabled) {
         flyTo.setEnabled(enabled);
+    }
+
+    /**
+     * @param target the boundary toured by the tour button (see {@code WWAnalysisToolView.tourBoundary})
+     */
+    void setTourTarget(final Supplier<GeoPos[]> target) {
+        this.tourTarget = target;
+    }
+
+    /**
+     * @param available whether there is a product with a boundary to tour
+     */
+    void setTourAvailable(final boolean available) {
+        tourAvailable = available;
+        updateTourButton();
+    }
+
+    ProductTour getTour() {
+        return tour;
+    }
+
+    /**
+     * The movie camera starts a tour; during one, the globe flies back. A tour can always be ended, also after its
+     * product was deselected.
+     */
+    private void updateTourButton() {
+        if (tourButton != null) {
+            showTourState(tour.isActive());
+        }
+    }
+
+    /**
+     * @param active whether a tour is on: the button shows the globe, also under the mouse, until pressed
+     */
+    void showTourState(final boolean active) {
+        if (active) {
+            tourButton.setIcon(homeIcon);
+            tourButton.setRolloverIcon(homeRolloverIcon);
+            tourButton.setToolTipText("Back to the overhead view: fly back out to where the camera was, looking straight down");
+            tourButton.setEnabled(true);
+        } else {
+            tourButton.setIcon(tourIcon);
+            tourButton.setRolloverIcon(tourRolloverIcon);
+            tourButton.setToolTipText("Tour the selected product, or else the first open one: fly to it, tilt to show its terrain and turn around it");
+            tourButton.setEnabled(tourAvailable);
+        }
     }
 
     /**

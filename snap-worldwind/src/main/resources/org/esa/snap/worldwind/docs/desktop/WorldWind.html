@@ -60,7 +60,7 @@
     <li><strong>Add data</strong>: adds a file or a WMS layer. The WMS window keeps the servers connected so far,
         also when the view is floated or docked again. It is hidden while the view is hidden and closed with the
         view.</li>
-    <li><strong>Vertical exaggeration</strong>: a slider from 0 to 10. At 0 the terrain is flat.</li>
+    <li><strong>Vertical exaggeration</strong>: a slider from 0 to 10, starting at 3. At 0 the terrain is flat.</li>
     <li><strong>Fly to selection</strong>: flies to the area of the selected image view, or else to the selected
         product, looking straight down from high enough that the whole area fits the view, also an area that is long
         from north to south in a wide view. It is available only when there is somewhere to fly to: an image view of
@@ -72,6 +72,12 @@
         on the positions there are, never on a pole; so is a product around a pole whose edge has positions for less
         than half of the longitudes. An image view of which only a corner or two have a position is flown to at
         their centre, from high enough to see about 100 km around.</li>
+    <li><strong>Tour</strong> (movie camera): flies smoothly to the product of the selected image view, or else to
+        the selected product, or else to the first open product, tilting the camera on the way
+        so that the terrain shows in relief, then turns slowly a little way around the product. Clicking or zooming
+        on the globe stops the movement. While the tour is on, the button shows a globe: pressing it flies back out
+        to where the camera was before the tour, looking straight down. Fly to selection also ends the tour. It is
+        available while a product is open that Fly to selection could fly to.</li>
     <li><strong>Screenshot</strong>: saves the globe as a PNG file.</li>
     <li>One button for each layer that has its own settings.</li>
     <li><strong>Debug overlay</strong>: shown only when the debug overlay is enabled in <code>snap.properties</code>

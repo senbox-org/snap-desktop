@@ -134,6 +134,44 @@ public class WWAnalysisToolViewTest {
 
     @Test
     @STTM("SNAP-4380")
+    public void testTourFallsBackToFirstOpenProduct() throws Exception {
+        final Product plain = new Product("plain", "T", 10, 10);
+        plain.addBand("b", org.esa.snap.core.datamodel.ProductData.TYPE_FLOAT32);
+        final Product alps = geoCodedProduct("alps", 10.0, 46.0);
+        final Product andes = geoCodedProduct("andes", -70.0, -33.0);
+
+        org.junit.Assert.assertNull(WWAnalysisToolView.tourBoundary(null, null, null));
+        org.junit.Assert.assertNull("nothing with a boundary",
+                                    WWAnalysisToolView.tourBoundary(null, plain, new Product[]{plain}));
+        // no selection (this view is the active window): the first open product with a boundary
+        assertEquals(-70.0, firstLon(WWAnalysisToolView.tourBoundary(null, null, new Product[]{plain, andes, alps})), 0.2);
+        // the selected product comes before the open ones
+        assertEquals(10.0, firstLon(WWAnalysisToolView.tourBoundary(null, alps, new Product[]{andes, alps})), 0.2);
+        // the selected image view's product comes first
+        final org.esa.snap.ui.product.ProductSceneView view = mock(org.esa.snap.ui.product.ProductSceneView.class);
+        org.mockito.Mockito.when(view.getRaster()).thenReturn(andes.getBandAt(0));
+        assertEquals(-70.0, firstLon(WWAnalysisToolView.tourBoundary(view, alps, new Product[]{alps})), 0.2);
+    }
+
+    private static Product geoCodedProduct(final String name, final double west, final double north) throws Exception {
+        final Product product = new Product(name, "T", 10, 10);
+        product.setSceneGeoCoding(new CrsGeoCoding(DefaultGeographicCRS.WGS84, 10, 10, west, north, 0.1, 0.1,
+                                                   0.0, 0.0));
+        product.addBand("b", org.esa.snap.core.datamodel.ProductData.TYPE_FLOAT32);
+        return product;
+    }
+
+    private static double firstLon(final org.esa.snap.core.datamodel.GeoPos[] boundary) {
+        for (org.esa.snap.core.datamodel.GeoPos pos : boundary) {
+            if (pos != null && pos.isValid()) {
+                return pos.lon;
+            }
+        }
+        return Double.NaN;
+    }
+
+    @Test
+    @STTM("SNAP-4380")
     public void testFlyToNeedsAViewOrAGeoCodedBand() throws Exception {
         assertFalse(WWAnalysisToolView.canFlyTo(null, null));
         final Product plain = new Product("plain", "T", 10, 10);

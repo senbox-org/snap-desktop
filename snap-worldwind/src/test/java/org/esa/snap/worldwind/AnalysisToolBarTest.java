@@ -98,14 +98,39 @@ public class AnalysisToolBarTest {
         // the product layer's opacity slider is in the layers popup, so the product layer gets no button
         assertEquals(List.of(AnalysisToolBar.LAYERS, AnalysisToolBar.SYNC_CURSOR, AnalysisToolBar.MEASURE,
                              AnalysisToolBar.ADD_DATA, AnalysisToolBar.EXAGGERATION, AnalysisToolBar.FLY_TO,
-                             AnalysisToolBar.SCREENSHOT,
+                             AnalysisToolBar.TOUR, AnalysisToolBar.SCREENSHOT,
                              AnalysisToolBar.LAYER_CONTROL_PREFIX + "Pins"),
                      buttonNames(toolBar));
+
+        // the exaggeration button has its own terrain icon, not a zoom magnifier
+        final AbstractButton exaggeration = toolBar.getButton(AnalysisToolBar.EXAGGERATION);
+        assertNotNull(exaggeration.getIcon());
+        assertEquals(24, exaggeration.getIcon().getIconWidth());
+
+        // the tour button: a movie camera, off until a product with a boundary is selected
+        final AbstractButton tourButton = toolBar.getButton(AnalysisToolBar.TOUR);
+        assertNotNull(tourButton.getIcon());
+        assertFalse(tourButton.isEnabled());
+        toolBar.setTourAvailable(true);
+        assertTrue(tourButton.isEnabled());
+
+        // during a tour the globe shows, also under the mouse, until it is pressed
+        final javax.swing.Icon cameraIcon = tourButton.getIcon();
+        final javax.swing.Icon cameraRollover = tourButton.getRolloverIcon();
+        assertNotNull(cameraRollover);
+        toolBar.showTourState(true);
+        assertTrue(tourButton.isEnabled());
+        org.junit.Assert.assertNotSame(cameraIcon, tourButton.getIcon());
+        org.junit.Assert.assertNotSame(cameraRollover, tourButton.getRolloverIcon());
+        assertNotNull(tourButton.getRolloverIcon());
+        toolBar.showTourState(false);
+        org.junit.Assert.assertSame(cameraIcon, tourButton.getIcon());
+        org.junit.Assert.assertSame(cameraRollover, tourButton.getRolloverIcon());
 
         final AnalysisToolBar withDebug = create(List.of(new ControlledLayer("Pins")), true);
         final List<String> names = buttonNames(withDebug);
         assertEquals(AnalysisToolBar.DEBUG_OVERLAY, names.get(names.size() - 1));
-        assertEquals(9, names.size());
+        assertEquals(10, names.size());
     }
 
     @Test
@@ -117,16 +142,33 @@ public class AnalysisToolBarTest {
         final AbstractButton button = toolBar.getButton(AnalysisToolBar.LAYER_CONTROL_PREFIX + "Wind");
         assertNotNull(button);
         assertEquals("Wind", button.getText());
-        assertTrue(button.isEnabled());
+        assertTrue(button.isVisible());
 
         SwingUtilities.invokeAndWait(() -> layer.panel.setVisible(false));
         // component events are posted to the event queue
         SwingUtilities.invokeAndWait(() -> { });
-        assertFalse(button.isEnabled());
+        assertFalse(button.isVisible());
 
         SwingUtilities.invokeAndWait(() -> layer.panel.setVisible(true));
         SwingUtilities.invokeAndWait(() -> { });
-        assertTrue(button.isEnabled());
+        assertTrue(button.isVisible());
+    }
+
+    @Test
+    @STTM("SNAP-4380")
+    public void testLayerControlButtonHiddenWhileLayerHasNothingToControl() throws Exception {
+        // the Sentinel-1 OCN layer hides its panel until an OCN product is open: no "S-1 Level-2 OCN" button then
+        final ControlledLayer layer = new ControlledLayer("S-1 Level-2 OCN");
+        layer.panel.setVisible(false);
+        final AnalysisToolBar toolBar = create(List.of(layer), false);
+
+        final AbstractButton button = toolBar.getButton(AnalysisToolBar.LAYER_CONTROL_PREFIX + "S-1 Level-2 OCN");
+        assertNotNull(button);
+        assertFalse(button.isVisible());
+
+        SwingUtilities.invokeAndWait(() -> layer.panel.setVisible(true));
+        SwingUtilities.invokeAndWait(() -> { });
+        assertTrue(button.isVisible());
     }
 
     @Test
