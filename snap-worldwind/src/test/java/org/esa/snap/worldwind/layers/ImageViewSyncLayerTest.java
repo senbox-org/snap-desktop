@@ -1,5 +1,6 @@
 package org.esa.snap.worldwind.layers;
 
+import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.glayer.support.ImageLayer;
 import com.bc.ceres.glayer.swing.LayerCanvas;
 import com.bc.ceres.grender.Viewport;
@@ -188,6 +189,52 @@ public class ImageViewSyncLayerTest {
         assertEquals(1, product.getPinGroup().getNodeCount());
         // unique names
         assertFalse(pin.getName().equals(ImageViewSyncLayer.placePin(product, new GeoPos(49.9, 10.5)).getName()));
+    }
+
+    @Test
+    @STTM("SNAP-4380")
+    public void testPinOnAMultiSizeProductWithoutSceneGeoCoding() throws Exception {
+        // placed by its first band that maps both ways, as the terrain notice and Fly to place it
+        final Product product = new Product("multi", "T", 10, 10);
+        product.addBand(new org.esa.snap.core.datamodel.Band("plain", ProductData.TYPE_FLOAT32, 10, 10));
+        final org.esa.snap.core.datamodel.Band mapped =
+                new org.esa.snap.core.datamodel.Band("mapped", ProductData.TYPE_FLOAT32, 5, 5);
+        product.addBand(mapped);
+        mapped.setGeoCoding(new CrsGeoCoding(DefaultGeographicCRS.WGS84, 5, 5, 10.0, 46.0, 0.2, 0.2, 0.0, 0.0));
+
+        assertTrue(ImageViewSyncLayer.canPlacePin(product, new GeoPos(45.5, 10.5)));
+        assertFalse(ImageViewSyncLayer.canPlacePin(product, new GeoPos(40, 10.5)));
+        final Placemark pin = ImageViewSyncLayer.placePin(product, new GeoPos(45.5, 10.5));
+        assertNotNull(pin);
+        // the band's pixel (2.5, 2.5) on the scene raster, twice as large
+        assertEquals(5.0, pin.getPixelPos().x, 1e-6);
+        assertEquals(5.0, pin.getPixelPos().y, 1e-6);
+        assertEquals(45.5, pin.getGeoPos().lat, 1e-6);
+        assertEquals(10.5, pin.getGeoPos().lon, 1e-6);
+        assertNull(ImageViewSyncLayer.placePin(product, new GeoPos(40, 10.5)));
+    }
+
+    @Test
+    @STTM("SNAP-4380")
+    public void testPinOnAMultiSizeProductFollowsTheImageToModelTransforms() throws Exception {
+        // the geo-coded band covers only the south-east quarter of the scene, at the scene's resolution halved:
+        // scaling its pixel by the size ratio would put the pin in the middle of the scene
+        final Product product = new Product("multi", "T", 10, 10);
+        final org.esa.snap.core.datamodel.Band plain =
+                new org.esa.snap.core.datamodel.Band("plain", ProductData.TYPE_FLOAT32, 10, 10);
+        product.addBand(plain);
+        plain.setImageToModelTransform(new java.awt.geom.AffineTransform(10, 0, 0, 10, 0, 0));
+        final org.esa.snap.core.datamodel.Band mapped =
+                new org.esa.snap.core.datamodel.Band("mapped", ProductData.TYPE_FLOAT32, 5, 5);
+        product.addBand(mapped);
+        mapped.setGeoCoding(new CrsGeoCoding(DefaultGeographicCRS.WGS84, 5, 5, 10.0, 46.0, 0.2, 0.2, 0.0, 0.0));
+        mapped.setImageToModelTransform(new java.awt.geom.AffineTransform(10, 0, 0, 10, 50, 50));
+
+        final Placemark pin = ImageViewSyncLayer.placePin(product, new GeoPos(45.5, 10.5));
+        assertNotNull(pin);
+        // the band's pixel (2.5, 2.5) is at model (75, 75): the scene pixel (7.5, 7.5)
+        assertEquals(7.5, pin.getPixelPos().x, 1e-6);
+        assertEquals(7.5, pin.getPixelPos().y, 1e-6);
     }
 
     @Test

@@ -1,5 +1,6 @@
 package org.esa.snap.worldwind.model;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.CrsGeoCoding;
 import org.esa.snap.core.datamodel.Product;
@@ -17,6 +18,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -52,18 +54,20 @@ public class DemGridTest {
     public void testFullResolution() throws Exception {
         final DemGrid grid = DemGrid.fromProduct(createDem(46.0, 0.01), 1000);
         assertNotNull(grid);
-        assertEquals(100, grid.width);
-        assertEquals(50, grid.height);
-        // bounds through the outer pixel centres
-        assertEquals(10.005, grid.minLon, 1e-9);
-        assertEquals(10.995, grid.maxLon, 1e-9);
-        assertEquals(45.505, grid.minLat, 1e-9);
-        assertEquals(45.995, grid.maxLat, 1e-9);
+        // the outer rows and columns repeated once more outside, so that the grid reaches the pixel edges
+        assertEquals(102, grid.width);
+        assertEquals(52, grid.height);
+        // bounds one pixel outside the outer pixel centres: the samples stay at their pixel centres
+        assertEquals(9.995, grid.minLon, 1e-9);
+        assertEquals(11.005, grid.maxLon, 1e-9);
+        assertEquals(45.495, grid.minLat, 1e-9);
+        assertEquals(46.005, grid.maxLat, 1e-9);
         // first row is the north, first column the west
-        assertEquals(0, grid.heights[0], 0);
-        assertEquals(99, grid.heights[99], 0);
-        assertEquals(1000, grid.heights[100], 0);
-        assertEquals(49099, grid.heights[grid.heights.length - 1], 0);
+        assertEquals(0, grid.height(0), 0);
+        assertEquals(0, grid.height(102 + 1), 0);
+        assertEquals(99, grid.height(102 + 100), 0);
+        assertEquals(1000, grid.height(2 * 102 + 1), 0);
+        assertEquals(49099, grid.height(grid.size() - 1), 0);
     }
 
     @Test
@@ -72,12 +76,14 @@ public class DemGridTest {
         assertNotNull(grid);
         assertEquals(3, grid.width);
         assertEquals(3, grid.height);
-        // the corners are kept, so the bounds do not change
-        assertEquals(10.005, grid.minLon, 1e-9);
-        assertEquals(45.505, grid.minLat, 1e-9);
-        assertEquals(0, grid.heights[0], 0);
-        assertEquals(99, grid.heights[2], 0);
-        assertEquals(49099, grid.heights[8], 0);
+        // the corners are kept and spread to the pixel edges
+        assertEquals(10.0, grid.minLon, 1e-9);
+        assertEquals(11.0, grid.maxLon, 1e-9);
+        assertEquals(45.5, grid.minLat, 1e-9);
+        assertEquals(46.0, grid.maxLat, 1e-9);
+        assertEquals(0, grid.height(0), 0);
+        assertEquals(99, grid.height(2), 0);
+        assertEquals(49099, grid.height(8), 0);
     }
 
     @Test
@@ -85,11 +91,11 @@ public class DemGridTest {
         // row 0 in the south
         final DemGrid grid = DemGrid.fromProduct(createDem(45.5, -0.01), 1000);
         assertNotNull(grid);
-        assertEquals(45.505, grid.minLat, 1e-9);
-        assertEquals(45.995, grid.maxLat, 1e-9);
+        assertEquals(45.495, grid.minLat, 1e-9);
+        assertEquals(46.005, grid.maxLat, 1e-9);
         // the northernmost row is the last source row
-        assertEquals(49000, grid.heights[0], 0);
-        assertEquals(0, grid.heights[grid.heights.length - 100], 0);
+        assertEquals(49000, grid.height(0), 0);
+        assertEquals(0, grid.height((grid.height - 1) * grid.width + 1), 0);
     }
 
     @Test
@@ -101,12 +107,13 @@ public class DemGridTest {
         product.addBand(new VirtualBand("height", ProductData.TYPE_FLOAT32, 100, 50, "floor(X) + 1000 * floor(Y)"));
         final DemGrid grid = DemGrid.fromProduct(product, 1000);
         assertNotNull(grid);
-        assertEquals(-169.995, grid.minLon, 1e-9);
-        assertEquals(-169.005, grid.maxLon, 1e-9);
+        assertEquals(-170.005, grid.minLon, 1e-9);
+        assertEquals(-168.995, grid.maxLon, 1e-9);
         // north and west first, as in the source
-        assertEquals(0, grid.heights[0], 0);
-        assertEquals(99, grid.heights[99], 0);
-        assertArrayEquals(new double[]{45.505, 45.995, -169.995, -169.005}, DemGrid.bounds(product), 1e-9);
+        assertEquals(0, grid.height(0), 0);
+        assertEquals(99, grid.height(100), 0);
+        // the pixel edges
+        assertArrayEquals(new double[]{45.5, 46.0, -170.0, -169.0}, DemGrid.bounds(product), 1e-9);
     }
 
     @Test
@@ -130,11 +137,11 @@ public class DemGridTest {
             product.addBand(new VirtualBand("height", ProductData.TYPE_FLOAT32, 10, 600, "floor(Y)"));
             final DemGrid grid = DemGrid.fromProduct(product, 1000);
             assertNotNull(grid);
-            assertEquals(600, grid.height);
+            assertEquals(602, grid.height);
             for (int row = 0; row < 600; row++) {
-                // output row 0 is the north
+                // output row 0 is the north, repeated once above
                 final float expected = pixelSizeY > 0 ? row : 599 - row;
-                assertEquals("row " + row, expected, grid.heights[row * 10], 0);
+                assertEquals("row " + row, expected, grid.height((row + 1) * grid.width), 0);
             }
         }
     }
@@ -148,11 +155,11 @@ public class DemGridTest {
         product.addBand(new VirtualBand("height", ProductData.TYPE_FLOAT32, 100, 50, "floor(X) + 1000 * floor(Y)"));
         final DemGrid grid = DemGrid.fromProduct(product, 1000);
         assertNotNull(grid);
-        assertEquals(10.005, grid.minLon, 1e-9);
-        assertEquals(10.995, grid.maxLon, 1e-9);
+        assertEquals(9.995, grid.minLon, 1e-9);
+        assertEquals(11.005, grid.maxLon, 1e-9);
         // the westernmost column is the last source column
-        assertEquals(99, grid.heights[0], 0);
-        assertEquals(0, grid.heights[99], 0);
+        assertEquals(99, grid.height(0), 0);
+        assertEquals(0, grid.height(100), 0);
     }
 
     @Test
@@ -166,8 +173,8 @@ public class DemGridTest {
         product.addBand(band);
         final DemGrid grid = DemGrid.fromProduct(product, 1000);
         assertNotNull(grid);
-        assertTrue(Float.isNaN(grid.heights[0]));
-        assertEquals(7, grid.heights[9], 0);
+        assertTrue(Float.isNaN(grid.height(0)));
+        assertEquals(7, grid.height(9), 0);
     }
 
     @Test
@@ -188,8 +195,9 @@ public class DemGridTest {
         product.getBandAt(0).setNoDataValueUsed(true);
         final DemGrid grid = DemGrid.fromProduct(product, 1000);
         assertNotNull(grid);
-        assertTrue(Float.isNaN(grid.heights[5]));
-        assertEquals(6, grid.heights[6], 0);
+        // column 5, after the repeated first column
+        assertTrue(Float.isNaN(grid.height(6)));
+        assertEquals(6, grid.height(7), 0);
     }
 
     @Test
@@ -210,6 +218,52 @@ public class DemGridTest {
     }
 
     @Test
+    @STTM("SNAP-4380")
+    public void testFolderWalkStopsWhenCancelled() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            final File sub = folder.newFolder("tiles" + i);
+            assertTrue(new File(sub, "dem" + i + ".tif").createNewFile());
+        }
+        assertEquals(5, DemGrid.findDemFiles(folder.getRoot(), 100, () -> false).size());
+
+        // a reload comes in while the first folder is searched: the walk stops, it does not search the rest
+        final java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        final List<File> found = DemGrid.findDemFiles(folder.getRoot(), 100, () -> asked.incrementAndGet() > 2);
+        assertTrue(found.toString(), found.size() < 5);
+    }
+
+    @Test
+    @STTM("SNAP-4380")
+    public void testFolderThatCannotBeReadIsLogged() throws Exception {
+        final java.util.logging.Logger log = org.esa.snap.core.util.SystemUtils.LOG;
+        final List<String> messages = new java.util.ArrayList<>();
+        final java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(final java.util.logging.LogRecord record) {
+                if (record.getLevel().intValue() >= java.util.logging.Level.INFO.intValue()) {
+                    messages.add(record.getLevel() + " " + record.getMessage());
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        log.addHandler(handler);
+        try {
+            assertTrue(DemGrid.findDemFiles(new File(folder.getRoot(), "missing"), 10, () -> false).isEmpty());
+        } finally {
+            log.removeHandler(handler);
+        }
+        assertEquals(messages.toString(), 1, messages.size());
+        assertTrue(messages.get(0), messages.get(0).startsWith("INFO") && messages.get(0).contains("missing"));
+    }
+
+    @Test
     public void testFindDemFiles() throws Exception {
         final File sub = folder.newFolder("Copernicus 30m Global DEM");
         assertTrue(new File(sub, "b.tif").createNewFile());
@@ -221,5 +275,203 @@ public class DemGridTest {
         assertEquals(3, all.size());
         assertEquals(2, DemGrid.findDemFiles(folder.getRoot(), 2).size());
         assertTrue(DemGrid.findDemFiles(new File(folder.getRoot(), "missing"), 10).isEmpty());
+    }
+
+    /**
+     * Gives each pixel its column as raw value and counts the reads.
+     */
+    private static final class ColumnReader extends org.esa.snap.core.dataio.AbstractProductReader {
+        int reads;
+        final java.util.Set<ProductData> buffers = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+
+        ColumnReader() {
+            super(null);
+        }
+
+        @Override
+        protected Product readProductNodesImpl() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        protected void readBandRasterDataImpl(int sourceOffsetX, int sourceOffsetY, int sourceWidth, int sourceHeight,
+                                              int sourceStepX, int sourceStepY, Band destBand, int destOffsetX,
+                                              int destOffsetY, int destWidth, int destHeight, ProductData destBuffer,
+                                              com.bc.ceres.core.ProgressMonitor pm) {
+            reads++;
+            buffers.add(destBuffer);
+            for (int y = 0; y < destHeight; y++) {
+                for (int x = 0; x < destWidth; x++) {
+                    destBuffer.setElemIntAt(y * destWidth + x, destOffsetX + x);
+                }
+            }
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4380")
+    public void testHeightsAreReadPastTheTileCache() throws Exception {
+        final Product product = new Product("dem", "TEST", 100, 50);
+        product.setSceneGeoCoding(new CrsGeoCoding(DefaultGeographicCRS.WGS84, 100, 50, 10.0, 46.0, 0.01, 0.01,
+                                                   0.0, 0.0));
+        final ColumnReader reader = new ColumnReader();
+        product.setProductReader(reader);
+        final Band band = product.addBand("height", ProductData.TYPE_INT16);
+        band.setScalingFactor(2.0);
+        band.setScalingOffset(1.0);
+
+        final DemGrid grid = DemGrid.fromProduct(product, 1000);
+        assertNotNull(grid);
+        assertTrue(reader.reads > 0);
+        // scaled as band.readPixels would
+        assertEquals(1, grid.height(0), 0);
+        assertEquals(2 * 99 + 1, grid.height(100), 0);
+        // read through the product reader: no source image, so no tiles of it in JAI's shared tile cache
+        assertFalse(band.isSourceImageSet());
+    }
+
+    @Test
+    @STTM("SNAP-4380")
+    public void testOneReadBufferForAllStrips() throws Exception {
+        // more rows than three strips
+        final int rows = 3 * DemGrid.STRIP_HEIGHT;
+        final Product product = new Product("dem", "TEST", 100, rows);
+        product.setSceneGeoCoding(new CrsGeoCoding(DefaultGeographicCRS.WGS84, 100, rows, 10.0, 46.0, 0.01, 0.001,
+                                                   0.0, 0.0));
+        final ColumnReader reader = new ColumnReader();
+        product.setProductReader(reader);
+        product.addBand("height", ProductData.TYPE_INT16);
+
+        final DemGrid grid = DemGrid.fromProduct(product, 1000);
+        assertNotNull(grid);
+        assertEquals(3, reader.reads);
+        assertEquals("the raw buffer is reused from strip to strip", 1, reader.buffers.size());
+        // the last strip read right
+        assertEquals(99, grid.height(grid.size() - 2), 0);
+    }
+
+    @Test
+    @STTM("SNAP-4380")
+    public void testFindDemFilesTakesOnlyTheHeightsOfCopernicusTiles() throws Exception {
+        // the layout of the official Copernicus DEM download: the heights under DEM, masks and errors under AUXFILES,
+        // quicklooks under PREVIEW
+        final File tile = folder.newFolder("Copernicus_DSM_10_N45_00_E006_00");
+        final File dem = new File(tile, "DEM");
+        final File aux = new File(tile, "AUXFILES");
+        final File preview = new File(tile, "PREVIEW");
+        assertTrue(dem.mkdir() && aux.mkdir() && preview.mkdir());
+        final File heights = new File(dem, "Copernicus_DSM_10_N45_00_E006_00_DEM.tif");
+        assertTrue(heights.createNewFile());
+        for (String kind : new String[]{"EDM", "FLM", "HEM", "WBM"}) {
+            assertTrue(new File(aux, "Copernicus_DSM_10_N45_00_E006_00_" + kind + ".tif").createNewFile());
+        }
+        // quicklooks of the heights and of the masks: not heights either
+        assertTrue(new File(preview, "Copernicus_DSM_10_N45_00_E006_00_DEM_QL.tif").createNewFile());
+        assertTrue(new File(preview, "Copernicus_DSM_10_N45_00_E006_00_EDM_QL.tif").createNewFile());
+        // a Copernicus name without the _DEM suffix: not known to be heights
+        assertTrue(new File(folder.getRoot(), "Copernicus_DSM_10_N44_00_E006_00.tif").createNewFile());
+        // COG names, .tif and .tiff
+        final File cog = new File(folder.getRoot(), "Copernicus_DSM_COG_10_N46_00_E006_00_DEM.tif");
+        final File cogTiff = new File(folder.getRoot(), "copernicus_dsm_cog_30_n47_00_e006_00_dem.TIFF");
+        assertTrue(cog.createNewFile() && cogTiff.createNewFile());
+        // a user's own DEM whose name merely ends like a mask stays, as do other names
+        final File own = new File(folder.getRoot(), "valley_hem.tif");
+        final File ownQuicklook = new File(folder.getRoot(), "valley_QL.tif");
+        assertTrue(own.createNewFile() && ownQuicklook.createNewFile());
+
+        final List<File> found = DemGrid.findDemFiles(folder.getRoot(), 100);
+        assertEquals(new java.util.HashSet<>(java.util.Arrays.asList(heights, cog, cogTiff, own, ownQuicklook)),
+                     new java.util.HashSet<>(found));
+        assertEquals(5, found.size());
+    }
+
+    @Test
+    @STTM("SNAP-4380")
+    public void testCommonVoidValuesAreMissingWithoutADeclaredNoData() throws Exception {
+        // a GeoTIFF that declares no no-data value, with the usual DEM voids
+        final Product product = new Product("dem", "TEST", 10, 10);
+        product.setSceneGeoCoding(new CrsGeoCoding(DefaultGeographicCRS.WGS84, 10, 10, 10.0, 46.0, 0.01, 0.01, 0.0, 0.0));
+        final Band band = new VirtualBand("height", ProductData.TYPE_FLOAT32, 10, 10,
+                                          "X < 3 ? -32767 : (X < 6 ? -32768 : (X < 8 ? NaN : 7))");
+        product.addBand(band);
+        assertFalse(band.isNoDataValueUsed());
+        final DemGrid grid = DemGrid.fromProduct(product, 1000);
+        assertNotNull(grid);
+        // native resolution: column c is at c + 1, after the repeated first column
+        assertTrue("-32767 is a void", Float.isNaN(grid.height(1)));
+        assertTrue("-32768 is a void", Float.isNaN(grid.height(5)));
+        assertTrue("NaN stays missing", Float.isNaN(grid.height(8)));
+        assertEquals(7, grid.height(9), 0);
+        // given to WorldWind as its missing-data signal
+        assertEquals(DemGrid.NO_DATA, grid.elevations().getFloat(Float.BYTES), 0);
+
+        // a declared no-data value is the only void: -32767 is then a height (e.g. a scaled product)
+        band.setNoDataValue(7);
+        band.setNoDataValueUsed(true);
+        final DemGrid declared = DemGrid.fromProduct(product, 1000);
+        assertNotNull(declared);
+        assertEquals(-32767, declared.height(1), 0);
+        assertTrue(Float.isNaN(declared.height(9)));
+    }
+
+    @Test
+    @STTM("SNAP-4380")
+    public void testFolderWalkResolvesOnlyLinks() throws Exception {
+        final File sub = folder.newFolder("a", "b", "c");
+        assertTrue(new File(sub, "x.tif").createNewFile());
+        final java.util.concurrent.atomic.AtomicInteger resolved = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.function.UnaryOperator<java.nio.file.Path> original = DemGrid.realPath;
+        DemGrid.realPath = path -> {
+            resolved.incrementAndGet();
+            return original.apply(path);
+        };
+        try {
+            assertEquals(1, DemGrid.findDemFiles(folder.getRoot(), 10).size());
+            assertEquals("plain folders are not resolved", 0, resolved.get());
+        } finally {
+            DemGrid.realPath = original;
+        }
+    }
+
+    @Test(timeout = 20_000)
+    @STTM("SNAP-4380")
+    public void testLinkBackToAnAncestorIsNotFollowedRoundAndRound() throws Exception {
+        final File sub = folder.newFolder("a", "b");
+        assertTrue(new File(sub, "x.tif").createNewFile());
+        final File outside = folder.newFolder("outside");
+        assertTrue(new File(outside, "y.tif").createNewFile());
+        final File root = new File(folder.getRoot(), "a");
+        // a link (or, on Windows without the right to make one, a junction) back to the folder searched
+        org.junit.Assume.assumeTrue("links cannot be made here", link(new File(sub, "loop"), root));
+        // and one to a folder outside, which is searched once
+        org.junit.Assume.assumeTrue(link(new File(sub, "out"), outside));
+        assertTrue(link(new File(outside, "back"), root));
+
+        final List<File> found = DemGrid.findDemFiles(root, 100);
+        final List<String> names = new java.util.ArrayList<>();
+        for (File file : found) {
+            names.add(file.getName());
+        }
+        java.util.Collections.sort(names);
+        assertEquals(java.util.Arrays.asList("x.tif", "y.tif"), names);
+    }
+
+    private static boolean link(final File link, final File target) {
+        try {
+            java.nio.file.Files.createSymbolicLink(link.toPath(), target.toPath());
+            return true;
+        } catch (Exception e) {
+            if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ENGLISH).contains("windows")) {
+                return false;
+            }
+        }
+        try {
+            final Process process = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.getPath(), target.getPath())
+                    .redirectErrorStream(true).start();
+            process.getInputStream().readAllBytes();
+            return process.waitFor() == 0 && link.isDirectory();
+        } catch (Exception e) {
+            return false;
+        }
     }
 }

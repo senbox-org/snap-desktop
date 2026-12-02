@@ -32,6 +32,7 @@ import javax.swing.JTabbedPane;
 import javax.swing.SwingUtilities;
 import java.awt.BorderLayout;
 import java.awt.Component;
+import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Window;
@@ -55,8 +56,8 @@ class WmsBrowserDialog extends JDialog {
     private final Consumer<Layer> layerAdded;
     private final Consumer<Layer> layerRemoved;
     private final JComboBox<String> serverCombo;
-    private final JTabbedPane tabs = new JTabbedPane();
-    private final Map<String, SnapWMSLayersPanel> panels = new HashMap<>();
+    private final JTabbedPane tabs;
+    private final Map<String, SnapWMSLayersPanel> panels;
 
     /**
      * @param layerAdded   told when a checked layer was added to the globe
@@ -68,12 +69,21 @@ class WmsBrowserDialog extends JDialog {
         this.wwd = wwd;
         this.layerAdded = layerAdded;
         this.layerRemoved = layerRemoved;
+        tabs = new JTabbedPane();
+        panels = new HashMap<>();
 
         serverCombo = new JComboBox<>(WorldWindPreferences.getWmsServers().toArray(new String[0]));
         serverCombo.setEditable(true);
         serverCombo.setPrototypeDisplayValue("https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi");
         final JButton connectButton = new JButton("Connect");
-        connectButton.addActionListener(e -> connect());
+        // the dialog showing the button at the time of the click: the content moves to a new dialog when the view
+        // is floated or docked again, and a listener bound to this one would keep it from being released
+        connectButton.addActionListener(e -> {
+            final Window window = SwingUtilities.getWindowAncestor((Component) e.getSource());
+            if (window instanceof WmsBrowserDialog) {
+                ((WmsBrowserDialog) window).connect();
+            }
+        });
 
         final JPanel serverPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
         serverPanel.add(new JLabel("Server:"));
@@ -86,6 +96,50 @@ class WmsBrowserDialog extends JDialog {
         setContentPane(content);
         pack();
         setLocationRelativeTo(owner);
+    }
+
+    /**
+     * A dialog taking over the content of {@code previous}: the servers connected and the layers checked so far.
+     * The callbacks of the previous dialog keep working on that shared content.
+     */
+    private WmsBrowserDialog(final Window owner, final WmsBrowserDialog previous) {
+        super(owner, previous.getTitle(), ModalityType.MODELESS);
+        wwd = previous.wwd;
+        layerAdded = previous.layerAdded;
+        layerRemoved = previous.layerRemoved;
+        serverCombo = previous.serverCombo;
+        tabs = previous.tabs;
+        panels = previous.panels;
+        final Container content = previous.getContentPane();
+        previous.setContentPane(new JPanel());
+        setContentPane(content);
+        setSize(previous.getSize());
+        setLocationRelativeTo(owner);
+    }
+
+    /**
+     * This dialog if it is owned by {@code owner}, otherwise a new one with its content, this one disposed. A
+     * dialog's owner is fixed when it is made; after the view is floated or docked again the dialog must be owned by
+     * the view's new window, or it opens behind the view or is kept by a disposed window.
+     */
+    WmsBrowserDialog withOwner(final Window owner) {
+        if (getOwner() == owner) {
+            return this;
+        }
+        final WmsBrowserDialog moved = new WmsBrowserDialog(owner, this);
+        dispose();
+        return moved;
+    }
+
+    /**
+     * Packs the window now showing the content, which is another dialog once this one was {@link #withOwner moved}
+     * (a disposed window would be made displayable again by packing it).
+     */
+    private void repack() {
+        final Window window = SwingUtilities.getWindowAncestor(tabs);
+        if (window != null) {
+            window.pack();
+        }
     }
 
     private void connect() {
@@ -112,7 +166,7 @@ class WmsBrowserDialog extends JDialog {
         panels.put(server, panel);
         tabs.addTab(panel.getServerDisplayString(), panel);
         tabs.setSelectedComponent(panel);
-        pack();
+        repack();
         panel.whenLoaded(() -> loaded(server, panel));
     }
 
@@ -129,7 +183,7 @@ class WmsBrowserDialog extends JDialog {
         if (!panel.hasLayers()) {
             tabs.remove(panel);
             panels.remove(server);
-            pack();
+            repack();
             Dialogs.showError("Add WMS Layer", "No layers from " + server + ".\n" +
                                                "The server cannot be reached or is not a WMS server.");
             return;

@@ -34,6 +34,7 @@ import gov.nasa.worldwind.view.orbit.FlatOrbitView;
 import gov.nasa.worldwindx.examples.ClickAndGoSelectListener;
 import org.esa.snap.worldwind.layers.NaturalEarthLayers;
 
+import javax.swing.JComponent;
 import javax.swing.JPanel;
 import java.awt.BorderLayout;
 
@@ -106,6 +107,31 @@ public class AppPanel extends JPanel {
 
     public final WorldWindowGLCanvas getWwd() {
         return wwd;
+    }
+
+    /**
+     * Adds a component to the right of the status bar, or below the globe if the panel has no status bar.
+     */
+    public void addStatusComponent(final JComponent component) {
+        if (statusBar != null) {
+            remove(statusBar);
+            add(createStatusRow(statusBar, component), BorderLayout.PAGE_END);
+            revalidate();
+        } else {
+            add(component, BorderLayout.PAGE_END);
+            revalidate();
+        }
+    }
+
+    /**
+     * The status bar with a component at its right that keeps its preferred width: WorldWind's status bar gives all
+     * its cells the same width, too narrow for a few pixel values.
+     */
+    static JComponent createStatusRow(final JComponent statusBar, final JComponent component) {
+        final JPanel row = new JPanel(new BorderLayout(8, 0));
+        row.add(statusBar, BorderLayout.CENTER);
+        row.add(component, BorderLayout.LINE_END);
+        return row;
     }
 
     public final StatusBar getStatusBar() {
