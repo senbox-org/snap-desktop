@@ -17,6 +17,7 @@ package org.esa.snap.worldwind.layers;
 
 import gov.nasa.worldwind.WorldWind;
 import gov.nasa.worldwind.avlist.AVKey;
+import gov.nasa.worldwind.avlist.AVList;
 import gov.nasa.worldwind.awt.WorldWindowGLCanvas;
 import gov.nasa.worldwind.geom.Angle;
 import gov.nasa.worldwind.geom.LatLon;
@@ -49,6 +50,7 @@ import java.awt.geom.GeneralPath;
 import java.awt.geom.PathIterator;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -75,6 +77,12 @@ public class DefaultProductLayer extends BaseLayer implements WWLayer {
 
     // quicklooks are subsampled so that their longest side is about this many pixels
     private static final int QUICKLOOK_SIZE = 1000;
+
+    /**
+     * Value of the outlines and labels: a {@link WeakReference} to their product, so that a click on the globe can
+     * select the product without the picked shapes keeping a closed product alive.
+     */
+    public static final String PRODUCT_KEY = "SNAP.Product";
 
     private static final AtomicInteger threadCount = new AtomicInteger();
     private static final ExecutorService outlineExecutor = Executors.newFixedThreadPool(
@@ -133,6 +141,45 @@ public class DefaultProductLayer extends BaseLayer implements WWLayer {
      */
     public void setProductVisibilityListener(final BiConsumer<Product, Boolean> listener) {
         this.productVisibilityListener = listener;
+    }
+
+    /**
+     * @return the product drawn by a picked outline or label, or null
+     */
+    public static Product productOf(final Object picked) {
+        if (picked instanceof AVList) {
+            final Object value = ((AVList) picked).getValue(PRODUCT_KEY);
+            if (value instanceof WeakReference) {
+                final Object product = ((WeakReference<?>) value).get();
+                if (product instanceof Product) {
+                    return (Product) product;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return the products of this layer, ordered by their names in the layer
+     */
+    public List<Product> getProducts() {
+        final List<Map.Entry<Product, String>> entries;
+        synchronized (productKeys) {
+            entries = new ArrayList<>(productKeys.entrySet());
+        }
+        entries.sort(Map.Entry.comparingByValue());
+        final List<Product> products = new ArrayList<>();
+        for (Map.Entry<Product, String> entry : entries) {
+            products.add(entry.getKey());
+        }
+        return products;
+    }
+
+    /**
+     * @return the name a product has in this layer, as listed by {@link #getProductNames}
+     */
+    public String getProductName(final Product product) {
+        return keyOf(product);
     }
 
     public String[] getProductNames() {
@@ -246,6 +293,15 @@ public class DefaultProductLayer extends BaseLayer implements WWLayer {
         return outline.image != null ? Collections.singletonList(outline.image) : Collections.emptyList();
     }
 
+    /**
+     * Shows or hides a product of this layer, as {@link #setProductVisible(String, boolean)} does by name.
+     */
+    public void setVisible(final Product product, final boolean visible) {
+        if (hasProduct(product)) {
+            setProductVisible(keyOf(product), visible);
+        }
+    }
+
     public boolean isProductVisible(final String name) {
         final ProductOutline outline = getOutline(name);
         return outline != null && outline.visible;
@@ -357,7 +413,11 @@ public class DefaultProductLayer extends BaseLayer implements WWLayer {
             // the product was removed while its outline was being computed
             return;
         }
+        final WeakReference<Product> productRef = new WeakReference<>(product);
         for (Renderable r : getRenderables(outline)) {
+            if (r instanceof AVList) {
+                ((AVList) r).setValue(PRODUCT_KEY, productRef);
+            }
             addRenderable(r);
         }
         outlineTable.put(name, outline);

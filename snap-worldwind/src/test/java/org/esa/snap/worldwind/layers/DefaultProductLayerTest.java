@@ -334,6 +334,28 @@ public class DefaultProductLayerTest {
         assertTrue(layer.getRenderableCount() > 0);
     }
 
+    @Test
+    @STTM("SNAP-4380")
+    public void testPickedOutlineCarriesItsProduct() throws Exception {
+        final DefaultProductLayer layer = new DefaultProductLayer();
+        final Product product = createProduct("picked", 10.0, 50.0, 0.1);
+
+        onEDT(() -> layer.addProduct(product, null));
+        assertTrue(layer.awaitPendingOutlines(10000));
+
+        int paths = 0;
+        for (gov.nasa.worldwind.render.Renderable renderable : layer.getRenderables()) {
+            if (renderable instanceof gov.nasa.worldwind.render.Path) {
+                assertSame(product, DefaultProductLayer.productOf(renderable));
+                paths++;
+            }
+        }
+        assertTrue(paths > 0);
+        assertNull(DefaultProductLayer.productOf(null));
+        assertNull(DefaultProductLayer.productOf("not a shape"));
+        assertNull(DefaultProductLayer.productOf(new gov.nasa.worldwind.render.Path()));
+    }
+
     private static void assertLatLon(double lat, double lon, LatLon actual) {
         assertEquals(lat, actual.getLatitude().getDegrees(), 1e-6);
         assertEquals(lon, actual.getLongitude().getDegrees(), 1e-6);

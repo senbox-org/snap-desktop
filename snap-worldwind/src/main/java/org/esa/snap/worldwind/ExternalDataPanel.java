@@ -23,21 +23,15 @@ import org.esa.snap.ui.SnapFileChooser;
 import org.esa.snap.worldwind.layers.DataFileLayers;
 import org.esa.snap.worldwind.preferences.WorldWindPreferences;
 
-import javax.swing.BorderFactory;
-import javax.swing.DefaultListCellRenderer;
-import javax.swing.DefaultListModel;
-import javax.swing.JButton;
+import javax.swing.AbstractAction;
+import javax.swing.Action;
 import javax.swing.JFileChooser;
-import javax.swing.JList;
-import javax.swing.JPanel;
-import javax.swing.JScrollPane;
-import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.filechooser.FileNameExtensionFilter;
-import java.awt.BorderLayout;
 import java.awt.Component;
-import java.awt.FlowLayout;
+import java.awt.Window;
+import java.awt.event.ActionEvent;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -46,50 +40,62 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 
 /**
- * Adds external data to a globe: KML/KMZ, shapefile and GeoJSON files, and layers of WMS servers. Lists the added
- * layers so that they can be removed again.
+ * Adds external data to a globe: KML/KMZ, shapefile and GeoJSON files, and layers of WMS servers. Keeps the list of
+ * the added layers, which the Layers popup shows with a button to remove each again. Its "Add File…" and
+ * "Add WMS…" actions are offered by the view's toolbar. A controller, not a component: the panel of buttons it once
+ * was is no longer shown anywhere (the name is kept).
  */
-class ExternalDataPanel extends JPanel {
+class ExternalDataPanel {
 
     private final WorldWindow wwd;
-    private final DefaultListModel<Layer> layersModel = new DefaultListModel<>();
-    private final JList<Layer> layersList = new JList<>(layersModel);
+    private final List<Layer> layers = new ArrayList<>();
     // layers of the WMS dialog: owned by its check boxes, which add the same layer again when checked again
     private final Set<Layer> wmsLayers = new HashSet<>();
+    private final Action addFileAction;
+    private final Action addWmsAction;
     private WmsBrowserDialog wmsDialog;
 
     ExternalDataPanel(final WorldWindow wwd) {
-        super(new BorderLayout(2, 2));
         this.wwd = wwd;
-        setBorder(BorderFactory.createTitledBorder("External Data"));
 
-        final JButton addFileButton = new JButton("Add File...");
-        addFileButton.setToolTipText("Show KML/KMZ, shapefile or GeoJSON files on the globe");
-        addFileButton.addActionListener(e -> chooseFiles());
-        final JButton addWmsButton = new JButton("Add WMS...");
-        addWmsButton.setToolTipText("Show layers of a WMS server on the globe");
-        addWmsButton.addActionListener(e -> showWmsDialog());
-        final JButton removeButton = new JButton("Remove");
-        removeButton.addActionListener(e -> removeSelected());
-        removeButton.setEnabled(false);
-
-        layersList.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
-        layersList.setVisibleRowCount(3);
-        layersList.setCellRenderer(new DefaultListCellRenderer() {
+        addFileAction = new AbstractAction("Add File…") {
             @Override
-            public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean isSelected,
-                                                          boolean cellHasFocus) {
-                return super.getListCellRendererComponent(list, ((Layer) value).getName(), index, isSelected, cellHasFocus);
+            public void actionPerformed(final ActionEvent e) {
+                chooseFiles();
             }
-        });
-        layersList.addListSelectionListener(e -> removeButton.setEnabled(!layersList.isSelectionEmpty()));
+        };
+        addFileAction.putValue(Action.SHORT_DESCRIPTION, "Show KML/KMZ, shapefile or GeoJSON files on the globe");
+        addWmsAction = new AbstractAction("Add WMS…") {
+            @Override
+            public void actionPerformed(final ActionEvent e) {
+                showWmsDialog();
+            }
+        };
+        addWmsAction.putValue(Action.SHORT_DESCRIPTION, "Show layers of a WMS server on the globe");
+    }
 
-        final JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 2, 0));
-        buttons.add(addFileButton);
-        buttons.add(addWmsButton);
-        buttons.add(removeButton);
-        add(buttons, BorderLayout.NORTH);
-        add(new JScrollPane(layersList), BorderLayout.CENTER);
+    // dialogs open over the globe's window, resolved each time: the view may have been floated or docked again
+    private Component dialogParent() {
+        return wwd instanceof Component ? (Component) wwd : null;
+    }
+
+    Action getAddFileAction() {
+        return addFileAction;
+    }
+
+    Action getAddWmsAction() {
+        return addWmsAction;
+    }
+
+    /**
+     * @return the layers added as external data, in the order they were added
+     */
+    List<Layer> getLayers() {
+        return new ArrayList<>(layers);
+    }
+
+    boolean isExternal(final Layer layer) {
+        return layers.contains(layer);
     }
 
     private void chooseFiles() {
@@ -108,7 +114,7 @@ class ExternalDataPanel extends JPanel {
             chooser.addChoosableFileFilter(new FileNameExtensionFilter(type.description, type.extensions));
         }
         chooser.setFileFilter(allFilter);
-        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
+        if (chooser.showOpenDialog(dialogParent()) != JFileChooser.APPROVE_OPTION) {
             return;
         }
         final File[] files = chooser.getSelectedFiles();
@@ -145,8 +151,8 @@ class ExternalDataPanel extends JPanel {
         if (!wwd.getModel().getLayers().contains(layer)) {
             LayerConfiguration.insertBelowOverlays(wwd.getModel().getLayers(), layer);
         }
-        if (!layersModel.contains(layer)) {
-            layersModel.addElement(layer);
+        if (!layers.contains(layer)) {
+            layers.add(layer);
         }
         wwd.redraw();
     }
@@ -160,28 +166,66 @@ class ExternalDataPanel extends JPanel {
      * A WMS layer unchecked in the dialog.
      */
     private void wmsLayerRemoved(final Layer layer) {
-        layersModel.removeElement(layer);
+        layers.remove(layer);
     }
 
-    private void removeSelected() {
-        for (Layer layer : layersList.getSelectedValuesList()) {
-            wwd.getModel().getLayers().remove(layer);
-            layersModel.removeElement(layer);
-            if (wmsLayers.contains(layer)) {
+    /**
+     * Removes an external layer from the globe; a WMS layer is also unchecked in the WMS dialog.
+     */
+    void removeLayer(final Layer layer) {
+        if (!layers.remove(layer)) {
+            return;
+        }
+        wwd.getModel().getLayers().remove(layer);
+        if (wmsLayers.contains(layer)) {
+            if (wmsDialog != null) {
                 wmsDialog.deselect(layer);
-            } else {
-                layer.dispose();
             }
+        } else {
+            layer.dispose();
         }
         wwd.redraw();
     }
 
     private void showWmsDialog() {
+        final Component parent = dialogParent();
+        showWmsDialog(parent != null ? SwingUtilities.getWindowAncestor(parent) : null);
+    }
+
+    /**
+     * Shows the WMS dialog over {@code owner}; a dialog made for another window is moved to a new one, keeping its
+     * servers and layers.
+     */
+    void showWmsDialog(final Window owner) {
         if (wmsDialog == null) {
-            wmsDialog = new WmsBrowserDialog(SwingUtilities.getWindowAncestor(this), wwd, this::addWmsLayer,
-                                             this::wmsLayerRemoved);
+            wmsDialog = new WmsBrowserDialog(owner, wwd, this::addWmsLayer, this::wmsLayerRemoved);
+        } else {
+            wmsDialog = wmsDialog.withOwner(owner);
         }
         wmsDialog.setVisible(true);
         wmsDialog.toFront();
+    }
+
+    /**
+     * Hides the WMS dialog, e.g. while the view is hidden behind another document.
+     */
+    void hideWmsDialog() {
+        if (wmsDialog != null) {
+            wmsDialog.setVisible(false);
+        }
+    }
+
+    /**
+     * Closes the WMS dialog's window when the view closes; its servers and layers are kept for the next time it is
+     * shown.
+     */
+    void disposeWmsDialog() {
+        if (wmsDialog != null) {
+            wmsDialog.dispose();
+        }
+    }
+
+    WmsBrowserDialog getWmsDialog() {
+        return wmsDialog;
     }
 }
