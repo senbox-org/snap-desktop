@@ -10,6 +10,6 @@ public final class DemGridTestAccess {
 
     public static DemGrid create(double minLat, double maxLat, double minLon, double maxLon, int width, int height,
                                  float[] heights) {
-        return new DemGrid(minLat, maxLat, minLon, maxLon, width, height, heights);
+        return DemGrid.of(minLat, maxLat, minLon, maxLon, width, height, heights);
     }
 }

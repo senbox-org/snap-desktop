@@ -147,6 +147,7 @@ public class WWWorldViewToolView extends WWBaseToolView implements WWView {
     private void installWorldWindow(final Model model) {
         try {
             createWWPanel(null, includeStatusBar, flatWorld, model);
+            TextureBudget.apply(getWwd());
 
             // Put the pieces together.
             mainPane.removeAll();

@@ -2,7 +2,7 @@
 <html>
 <head>
 
-    <title>Help - The World Map</title>
+    <title>Help - WorldWind Views</title>
     <meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">
     <link rel="stylesheet" href="../style.css">
 </head>
@@ -10,20 +10,19 @@
 <table class="header">
     <tbody>
     <tr class="header">
-        <td class="header">&nbsp; The&nbsp;WorldWind View</td>
+        <td class="header">&nbsp; WorldWind&nbsp;Views</td>
         <td class="header" align="right"><a href="nbdocs://org.esa.snap.snap.help/org/esa/snap/snap/help/docs/general/overview/SnapOverview.html"><img src="../images/snap_header.jpg"
                                                                                  border="0"></a></td>
     </tr>
     </tbody>
 </table>
-<p>The WorldWind View allows you to view the world in 3D, automatically
-    download and view imagary and elevation data via Web Mapping Services
-    (WMS) and overlay your SAR data.</p>
+<p>The WorldWind views show the world in 3D. They download and show imagery and elevation data from Web Mapping
+    Services (WMS) and overlay your products.</p>
 
 <p>The WorldWind View has been created using NASA's WorldWind Java SDK.</p>
 
 <p>A&nbsp;3D video card with updated
-    drivers is necessary. World Wind has been tested on Nvidia,
+    drivers is necessary. WorldWind has been tested on Nvidia,
     ATI/AMD, and Intel platforms using Windows and Ubuntu Linux.
 
 </p>
@@ -33,22 +32,162 @@
     - <a href="http://www.intel.com/support/graphics/index.htm">Intel</a>)
     - or follow the instructions for the video card on your system.</p>
 
-<p></p>
-
-<p><img style="width: 1086px; height: 629px;" alt="" src="images/worldwind.jpg"><br></p>
 <hr>
-Navigate
-using the left mouse button to pan by clicking and dragging and
-the&nbsp;mouse wheel to zoom in and out. Click and drag the right mouse
-button to tilt and rotate the camera angle. <br><br>In the layer menu, you can select the layers to be shown including
-<br>
+<p>Drag with the left mouse button to pan and use the mouse wheel to zoom in and out. Drag with the right mouse
+    button to tilt and rotate the camera.</p>
+<hr>
+<h2>The WorldWind Analysis View</h2>
+
+<p>The WorldWind Analysis View shows your products on the 3D globe at full resolution. Tiles are drawn from the
+    product pixels as you zoom, with a coarse overview kept in memory so the globe never goes blank while finer tiles
+    load (for the four products seen most recently). While the Product Images layer is switched off, selecting views
+    or bands builds no image, and showing a product in the Layers menu draws nothing; the latest selection of each
+    product is shown when the layer is switched on again. A tile that could not be drawn (for example when memory ran
+    short) is tried again after 30 seconds, then after longer pauses up to 10 minutes; an area without data is not
+    drawn again until the image changes. The layers and tools are in a
+    toolbar above the globe:</p>
 <ul>
-    <li>Place Names,&nbsp;</li>
-    <li>Opened Products</li>
-    <li>Open Street Map</li>
-    <li>MS Virtual Earth</li>
-    <li>Landsat 7</li>
-    <li>BlueMarble</li>
+    <li><strong>Layers</strong>: a menu with check boxes and opacity sliders, in the groups Base maps, Overlays,
+        Products, External data and Reference. Products are shown or hidden here.</li>
+    <li><strong>Sync cursor</strong>: shows the globe cursor in the open image views: a crosshair marks the position
+        under the mouse on the globe in every image view that contains it. It works in this direction only.</li>
+    <li><strong>Measure</strong>: opens a small window for measuring distances (line or path) and areas (polygon or
+        circle) on the globe, and for the terrain profile along the measured line. The window stays open while you
+        click on the globe; it closes when the view is hidden, floated or docked again. Closing it, pressing Esc in
+        it, or clicking the button again stops measuring and switches the terrain profile off; what was measured
+        stays on the globe. While measuring, clicks on pins and products are measure points and do not select them,
+        also the click that finishes a line or circle.</li>
+    <li><strong>Add data</strong>: adds a file or a WMS layer. The WMS window keeps the servers connected so far,
+        also when the view is floated or docked again. It is hidden while the view is hidden and closed with the
+        view.</li>
+    <li><strong>Vertical exaggeration</strong>: a slider from 0 to 10, starting at 3. At 0 the terrain is flat.</li>
+    <li><strong>Fly to selection</strong>: flies to the area of the selected image view, or else to the selected
+        product, looking straight down from high enough that the whole area fits the view, also an area that is long
+        from north to south in a wide view. It is available only when there is somewhere to fly to: an image view of
+        a geo-coded band, or a product with a band some of whose edge pixels have a position (a geo-coding from pixels
+        to positions is enough). A product none of whose edge pixels has a position, such as a full-disk geostationary
+        scene whose edges are space, cannot be flown to. A product around a pole is flown to over the pole, also
+        when a few points of its edge have no position. Where a long stretch of the edge has none (part of the image
+        off the Earth, say), it is not known which way round the globe the edge goes there: the view is then centred
+        on the positions there are, never on a pole; so is a product around a pole whose edge has positions for less
+        than half of the longitudes. An image view of which only a corner or two have a position is flown to at
+        their centre, from high enough to see about 100 km around.</li>
+    <li><strong>Tour</strong> (movie camera): flies smoothly to the product of the selected image view, or else to
+        the selected product, or else to the first open product, tilting the camera on the way
+        so that the terrain shows in relief, then turns slowly a little way around the product. Clicking or zooming
+        on the globe stops the movement. While the tour is on, the button shows a globe: pressing it flies back out
+        to where the camera was before the tour, looking straight down. Fly to selection also ends the tour. It is
+        available while a product is open that Fly to selection could fly to.</li>
+    <li><strong>Screenshot</strong>: saves the globe as a PNG file.</li>
+    <li>One button for each layer that has its own settings.</li>
+    <li><strong>Debug overlay</strong>: shown only when the debug overlay is enabled in <code>snap.properties</code>
+        (see the end of this page; it has no option on the Options page). It shows tile statistics on the globe.</li>
 </ul>
+
+<h3>Showing a product</h3>
+<p>In the Product Explorer, right-click one or more products and choose <strong>Show in WorldWind Analysis
+    View</strong>. The item is ticked while the WorldWind Analysis View is open and all the selected products are
+    shown in it (products are shown by default). Choosing an unticked item opens the view, or brings it to the front,
+    with the products shown. While the view is open, untick the item to hide the products and tick it to show them
+    again. Selecting a band in the Product Explorer shows that
+    band, unless an image view of the product is open, in which case the globe follows that view.</p>
+
+<h3>Not terrain corrected</h3>
+<p>A product in radar geometry is draped on the terrain as it is, so its positions are off where there is relief. A
+    notice under the toolbar says so. It is shown for a product that is <em>not map-projected</em> (it is geo-coded
+    by tie-point grids or per-pixel latitudes and longitudes, as SAR products in slant or ground range are), whose
+    metadata are those of a SAR product, and whose metadata do not say it is terrain corrected. A map-projected
+    product never gets the notice, whether it was terrain corrected with a DEM or only ellipsoid corrected; readers
+    of products orthorectified with a DEM mark them as terrain corrected. A product counts as SAR if its metadata give a
+    radar frequency or name a SAR mission (ENVISAT and ERS only for ASAR and SAR products). Products of optical missions
+    get no notice, also after Microwave Toolbox operators; a product whose metadata do not state its mission gets it.
+    SAR products that are not imagery get no notice: Sentinel-1 Level-2 ocean products (OCN: wind, wave and radial
+    velocity fields), Sentinel-1 ETAD products (timing corrections) and ASAR wave mode spectra (ASA_WVW_2P,
+    ASA_WVS_1P; the ASA_WVI_1P imagettes are imagery and get the notice). Run Terrain Correction, or use <strong>Flatten terrain</strong> in the notice, which
+    sets the vertical exaggeration to 0; while the terrain is flat the notice is hidden. The cross button dismisses
+    the notice for that product until it is closed. With more than three such products, one line names the first
+    three, and its cross button dismisses them all.</p>
+
+<h3>Pixel values and the view extent</h3>
+<p>While the mouse is over a product, the status bar shows the value of up to three bands of the products under the
+    pointer, with their units. The yellow <strong>Image View Extent</strong> outline marks the part of the product
+    that the selected image view currently shows; where the edge of that part has no position (off the Earth), the
+    outline is broken rather than drawn straight across. It can be switched off in the Layers menu.
+    <strong>Place Pin Here</strong> in the globe's context menu places a pin in the selected product, also in a
+    product of bands of several sizes without a scene geo-coding: there the pin is placed through the first band
+    whose geo-coding maps both ways, as the product is placed on the globe, and that band's pixel is taken to the
+    scene raster through the bands' image-to-model transforms, so bands of different extents are placed right. Only
+    where the bands have no such transforms is the pixel scaled by the ratio of the sizes, which is right for bands
+    covering the same area.</p>
+
+<h3>Options</h3>
+<p>The options are in <strong>Tools &gt; Options &gt; General &gt; World View</strong>:</p>
+<ul>
+    <li><strong>Use flat Earth projection</strong>: shows a flat map instead of the globe.</li>
+    <li><strong>Work offline: show only map tiles already in the cache</strong>: no map tiles are downloaded.</li>
+    <li><strong>Tile cache folder (empty for WorldWind's default; used after a restart)</strong>: where downloaded map
+        tiles are kept. <strong>Clear Cache...</strong> empties it.</li>
+    <li><strong>Use DEM GeoTIFFs as terrain (lat/lon grids, e.g. the Copernicus tiles SNAP downloads)</strong>: uses
+        the DEM tiles in the folder below as the terrain. The tiles are read in the background, those nearest the
+        view first, and each batch shows as soon as it is read; where the view rests over a small area its tiles are
+        read at up to full resolution at once (as fine as the memory for them allows), without waiting for the rest
+        of the folder. Only GeoTIFF files (<code>.tif</code>, <code>.tiff</code>) are read: the Copernicus tiles SNAP
+        downloads are. The SRTM 3Sec tiles SNAP downloads are zips holding a GeoTIFF (<code>srtm_38_03.tif</code>),
+        which can be unzipped into the folder. The SRTM 1Sec tiles are zipped <code>.hgt</code> files, which are not
+        read: they must be converted to GeoTIFF first (for example with
+        <code>gdal_translate N45E006.hgt N45E006.SRTMGL1.tif</code>; the <code>.SRTMGL1</code> in the name tells
+        that the tile is at 1 arc-second, so that it is preferred to the same tile at 3 arc-seconds).
+        Copernicus DEM tiles and SRTM tiles named as usual (for example
+        <code>Copernicus_DSM_COG_10_N45_00_E006_00_DEM.tif</code>, <code>N45E006.tif</code> or
+        <code>srtm_38_03.tif</code>) are placed from their names without opening them. Of the Copernicus DEM files only
+        the heights, <code>..._DEM.tif</code>, are used: the masks, the height error and the quicklooks of the
+        Copernicus download (<code>_EDM</code>, <code>_FLM</code>, <code>_HEM</code>, <code>_WBM</code>,
+        <code>_QL</code>) are skipped. A tile found twice, such as the same tile at 30 m and at 90 m in SNAP's two
+        Copernicus folders, is used once, at the finer resolution; if the finer file cannot be read (a download that
+        broke off, say), the coarser one is read instead. Neighbouring
+        tiles join without a gap. If no terrain results, a message says whether no GeoTIFFs were found or the ones found could not be
+        used. The full-resolution terrain is released when the WorldWind Analysis View is closed.</li>
+    <li><strong>Texture cache (MB, 0 = automatic)</strong>: the memory for tile textures. 0 chooses a size from the
+        screen. It is at most a quarter of SNAP's memory; the size in use is shown beside the setting.</li>
+    <li><strong>Keep full-resolution tiles of saved products on disk, so they show at once next time</strong>: the
+        disk cache of rendered product tiles, in the folder <code>worldwind/product-tiles</code> of SNAP's cache
+        folder (<code>snap.cachedir</code>, by default <code>~/.snap/var/cache</code>).
+        <strong>Product tile cache limit (MB)</strong> sets its size (2048 MB by default, at least 64 MB) and
+        <strong>Clear...</strong> empties it after asking. Switching it off takes effect at once. Colour changes do
+        not stop a product from being cached, nor do masks, vector data and pins. Products whose data was changed in
+        this session (pixel values, no-data value, valid-pixel expression, scaling, geo-coding, a virtual band's
+        expression, bands added or removed, an uncertainty band assigned, a tie-point grid's discontinuity), products
+        whose files changed on disk since they were opened, products not saved, opened with a subset or stored as a
+        folder, images of virtual bands and masks, bands whose valid-pixel expression uses a mask or a virtual band,
+        and colours with histogram matching or an uncertainty band are not cached. A product is recognised by its
+        files: the file opened, and the files that hold its pixels (a BEAM-DIMAP product's <code>.data</code> folder;
+        for a product opened from a header, manifest or metadata file, such as an ENVI <code>.hdr</code>, a SAFE
+        <code>manifest.safe</code>, an <code>MTD_*.xml</code> or SPOT's <code>METADATA.DIM</code>, the files of its
+        folder, and for a file in a <code>metadata</code> folder, such as RCM's <code>metadata/product.xml</code>, the
+        files of the product folder above it), by number, length and time. Files that other programs put beside a
+        product (<code>.DS_Store</code>, <code>Thumbs.db</code>, <code>desktop.ini</code>, <code>*.aux.xml</code> and
+        hidden files) do not count. Only the file opened and the largest of the other files are also probed for their
+        content (their first and last 64 KB), which tells a copy of the same length and time apart. A product whose
+        folder holds more than 2000 files or goes more than three folders deep is not cached, nor is a GDAL virtual
+        raster (<code>.vrt</code>), whose source files may be anywhere. While a product is shown, the file opened is
+        looked at every second and the other files every ten seconds. The files of a product are looked at the first
+        time it is shown on the globe; a slow drive is waited for at most 30 seconds, once, and the product is not
+        cached until its files are known. When a product's tiles stop being cached because its data changed, the log
+        says so once, at INFO, with the reason. Tiles are also made anew after a SNAP update or a module update changes the reader or the drawing
+        code. A tile whose data could not be read is not kept, but a reader that hides its read errors (and gives
+        zeros) cannot be told apart. If tiles cannot be written (a read-only folder or a full disk), writing stops
+        with one warning in the log; it starts again after <strong>Clear...</strong>, after switching the cache off
+        and on, or when a write tried every few minutes succeeds. When the cache is full, the tiles used least recently
+        are deleted until a tenth of it is free.</li>
+    <li><strong>Colour product images on the GPU (experimental)</strong>: colours the tiles on the graphics card, so a
+        change of colour manipulation does not redraw any tile. It needs a card with floating-point textures and falls
+        back to the normal method if it is not supported or if drawing fails (once per session, with one warning in
+        the log that gives the reason). Two differences from the normal method: pixels whose value is NaN or infinite are always transparent,
+        and an RGB pixel is drawn only where all three bands are valid.</li>
+    <li><strong>WMS servers of "Add WMS" in the Analysis view, one address per line</strong>: the servers offered when
+        adding a WMS layer.</li>
+</ul>
+<p>The debug overlay has no option on the page. To enable it, add <code>snap.worldwind.debugOverlay=true</code> to
+    <code>snap.properties</code>; its button is then added to the toolbar.</p>
 </body>
 </html>
