@@ -143,14 +143,17 @@ class BandMathsDialog extends ModalDialog {
     @Override
     protected void onOK() {
         final String validMaskExpression;
+
         int width = targetProduct.getSceneRasterWidth();
         int height = targetProduct.getSceneRasterHeight();
+        String expression = getExpression();
         RasterDataNode prototypeRasterDataNode = null;
+
         try {
             Product[] products = getCompatibleProducts();
             int defaultProductIndex = Arrays.asList(products).indexOf(targetProduct);
-            validMaskExpression = BandArithmetic.getValidMaskExpression(getExpression(), products, defaultProductIndex, null);
-            final RasterDataNode[] refRasters = BandArithmetic.getRefRasters(getExpression(), products, defaultProductIndex);
+            validMaskExpression = BandArithmetic.getValidMaskExpression(expression, products, defaultProductIndex, null);
+            final RasterDataNode[] refRasters = BandArithmetic.getRefRasters(expression, products, defaultProductIndex);
             if (refRasters.length > 0) {
                 prototypeRasterDataNode = refRasters[0];
                 width = prototypeRasterDataNode.getRasterWidth();
@@ -165,7 +168,7 @@ class BandMathsDialog extends ModalDialog {
 
         Band band;
         if (saveExpressionOnly) {
-            band = new VirtualBand(getBandName(), ProductData.TYPE_FLOAT32, width, height, getExpression());
+            band = new VirtualBand(getBandName(), ProductData.TYPE_FLOAT32, width, height, expression);
             setBandProperties(band, validMaskExpression);
         } else {
             band = new Band(getBandName(), ProductData.TYPE_FLOAT32, width, height);
@@ -180,9 +183,8 @@ class BandMathsDialog extends ModalDialog {
         }
 
         if (saveExpressionOnly) {
-            checkExpressionForExternalReferences(getExpression());
+            checkExpressionForExternalReferences(expression);
         } else {
-            String expression = getExpression();
             if (validMaskExpression != null && !validMaskExpression.isEmpty()) {
                 expression = "(" + validMaskExpression + ") ? (" + expression + ") : NaN";
             }
