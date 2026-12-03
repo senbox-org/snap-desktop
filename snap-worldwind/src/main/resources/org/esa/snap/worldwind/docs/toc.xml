@@ -8,7 +8,7 @@
         <tocitem text="General Concepts">
             <tocitem text="Product View">
                 <tocitem text="Analysis Tools">
-                    <tocitem text="World Wind" target="WorldWind"/>
+                    <tocitem text="WorldWind" target="WorldWind"/>
                 </tocitem>
             </tocitem>
         </tocitem>

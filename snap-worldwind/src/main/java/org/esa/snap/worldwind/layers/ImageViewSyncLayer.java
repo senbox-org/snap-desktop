@@ -25,6 +25,7 @@ import gov.nasa.worldwind.render.Offset;
 import gov.nasa.worldwind.render.PointPlacemark;
 import gov.nasa.worldwind.render.PointPlacemarkAttributes;
 import org.esa.snap.core.datamodel.GcpDescriptor;
+import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.GeoCoding;
 import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.datamodel.PinDescriptor;
@@ -39,6 +40,7 @@ import org.esa.snap.core.datamodel.ProductNodeListenerAdapter;
 import org.esa.snap.ui.PixelPositionListener;
 import org.esa.snap.ui.product.ProductSceneView;
 import org.esa.snap.worldwind.model.ImageViewGeoUtils;
+import org.esa.snap.worldwind.model.TerrainGeometry;
 
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
@@ -354,20 +356,103 @@ public class ImageViewSyncLayer extends BaseLayer implements WWLayer {
     }
 
     /**
-     * Adds a pin at a geo-position to a product.
+     * True if a pin can be placed at a geo-position: it lies on the product (see {@link #scenePixel}).
+     */
+    public static boolean canPlacePin(final Product product, final GeoPos geoPos) {
+        return product != null && scenePixel(product, geoPos) != null;
+    }
+
+    /**
+     * The scene pixel of a geo-position, as pins are placed: through the scene geo-coding or, for a multi-size product
+     * without one, through the band it is placed by on the globe ({@link TerrainGeometry#geoCodedBand}), whose pixel
+     * goes to the scene raster through the image-to-model transforms ({@link #toScenePixel}). Only where neither the
+     * band nor the scene raster has one (both identity) is the band's pixel scaled by the size ratio, as if its bands
+     * covered the same area at different resolutions.
+     *
+     * @return the pixel, or null if the position is not on the product
+     */
+    static PixelPos scenePixel(final Product product, final GeoPos geoPos) {
+        final int width = product.getSceneRasterWidth();
+        final int height = product.getSceneRasterHeight();
+        final GeoCoding scene = product.getSceneGeoCoding();
+        if (scene != null) {
+            return ImageViewGeoUtils.toPixel(scene, width, height, geoPos);
+        }
+        final Band band = TerrainGeometry.geoCodedBand(product);
+        if (band == null) {
+            return null;
+        }
+        final PixelPos bandPixel = ImageViewGeoUtils.toPixel(band.getGeoCoding(), band.getRasterWidth(),
+                                                             band.getRasterHeight(), geoPos);
+        if (bandPixel == null) {
+            return null;
+        }
+        final Point2D viaModel = toScenePixel(product, band, bandPixel);
+        if (viaModel == NO_TRANSFORM) {
+            return new PixelPos(bandPixel.x * width / band.getRasterWidth(),
+                                bandPixel.y * height / band.getRasterHeight());
+        }
+        if (viaModel == null || viaModel.getX() < 0 || viaModel.getY() < 0 || viaModel.getX() > width ||
+                viaModel.getY() > height) {
+            return null;
+        }
+        return new PixelPos(viaModel.getX(), viaModel.getY());
+    }
+
+    // toScenePixel: the band and the scene raster have no image-to-model transform to go by
+    private static final Point2D NO_TRANSFORM = new Point2D.Double(Double.NaN, Double.NaN);
+
+    /**
+     * The scene pixel of a band pixel: through the band's image-to-model transform, its model-to-scene transform,
+     * the scene raster's scene-to-model transform and the inverse of its image-to-model transform. The scene raster
+     * is the first band of the scene raster size.
+     *
+     * @return the pixel; {@link #NO_TRANSFORM} if there is no scene raster or neither has a transform (both are
+     * identity); null if the transforms fail
+     */
+    static Point2D toScenePixel(final Product product, final Band band, final PixelPos bandPixel) {
+        Band sceneRaster = null;
+        for (Band candidate : product.getBands()) {
+            if (candidate.getRasterWidth() == product.getSceneRasterWidth() &&
+                    candidate.getRasterHeight() == product.getSceneRasterHeight()) {
+                sceneRaster = candidate;
+                break;
+            }
+        }
+        if (sceneRaster == null) {
+            return NO_TRANSFORM;
+        }
+        try {
+            final AffineTransform bandToModel = band.getImageToModelTransform();
+            final AffineTransform sceneToModel = sceneRaster.getImageToModelTransform();
+            if (bandToModel.isIdentity() && sceneToModel.isIdentity()) {
+                return NO_TRANSFORM;
+            }
+            Point2D model = bandToModel.transform(new Point2D.Double(bandPixel.x, bandPixel.y), null);
+            model = band.getModelToSceneTransform().transform(model, null);
+            model = sceneRaster.getSceneToModelTransform().transform(model, null);
+            return sceneToModel.inverseTransform(model, null);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Adds a pin at a geo-position to a product, at its {@link #scenePixel scene pixel}.
      *
      * @return the pin, or null if the position is outside the product
      */
     public static Placemark placePin(final Product product, final GeoPos geoPos) {
-        final GeoCoding geoCoding = product.getSceneGeoCoding();
-        final PixelPos pixelPos = ImageViewGeoUtils.toPixel(geoCoding, product.getSceneRasterWidth(),
-                                                            product.getSceneRasterHeight(), geoPos);
+        final PixelPos pixelPos = scenePixel(product, geoPos);
         if (pixelPos == null) {
             return null;
         }
+        final GeoCoding geoCoding = product.getSceneGeoCoding();
         final String[] nameAndLabel = PlacemarkNameFactory.createUniqueNameAndLabel(PinDescriptor.getInstance(), product);
+        // without a scene geo-coding the pin keeps the position it was placed at
         final Placemark pin = Placemark.createPointPlacemark(PinDescriptor.getInstance(), nameAndLabel[0],
-                                                             nameAndLabel[1], "", pixelPos, null, geoCoding);
+                                                             nameAndLabel[1], "", pixelPos,
+                                                             geoCoding == null ? geoPos : null, geoCoding);
         final PlacemarkGroup pinGroup = product.getPinGroup();
         pinGroup.add(pin);
         return pin;

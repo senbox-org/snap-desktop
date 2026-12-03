@@ -18,10 +18,15 @@ package org.esa.snap.worldwind.preferences;
 import gov.nasa.worldwind.WorldWind;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.runtime.Config;
+import org.esa.snap.worldwind.model.TileDiskCache;
 
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.prefs.Preferences;
 
 /**
@@ -35,6 +40,48 @@ public final class WorldWindPreferences {
     public static final String CACHE_DIR = "snap.worldwind.cacheDir";
     public static final String LOCAL_DEM = "snap.worldwind.localDem";
     public static final String LOCAL_DEM_DIR = "snap.worldwind.localDemDir";
+    /**
+     * Size of the texture caches in MB; 0 or absent chooses it from the screen size.
+     */
+    public static final String TEXTURE_CACHE_MB = "snap.worldwind.textureCacheMB";
+    /**
+     * Shows the tile pipeline statistics as an overlay on the globe.
+     */
+    public static final String DEBUG_OVERLAY = "snap.worldwind.debugOverlay";
+    /**
+     * Keeps rendered full-resolution tiles of saved products on disk.
+     */
+    public static final String DISK_CACHE = "snap.worldwind.diskCache";
+    /**
+     * Size limit of the disk cache of product tiles in MB.
+     */
+    public static final String DISK_CACHE_MB = "snap.worldwind.diskCacheMB";
+    static final int DEFAULT_DISK_CACHE_MB = 2048;
+    /**
+     * The smallest limit, as the options page offers it; a smaller value (e.g. set in snap.properties) is raised to it.
+     */
+    static final int MIN_DISK_CACHE_MB = 64;
+    /**
+     * Colours full-resolution product images on the GPU, so that a colour change does not render the tiles again
+     * (experimental).
+     */
+    public static final String GPU_COLOURING = "snap.worldwind.gpuColouring";
+
+    // created once; read without a lock by the images' disk cache supplier, on every tile
+    private static volatile TileDiskCache productTileCache;
+    /**
+     * The DISK_CACHE preference as last read, or null when it must be read again; asked on every tile, so it is not
+     * read from the preferences each time. A new holder replaces it on every change (by a preference listener and by
+     * setDiskCacheEnabled), and a reader stores what it read only if the holder it started from is still there: an
+     * image thread that read the old value cannot store it over a newer switch.
+     */
+    private record DiskCacheSwitch(Boolean enabled) {
+    }
+
+    private static final AtomicReference<DiskCacheSwitch> diskCacheEnabled =
+            new AtomicReference<>(new DiskCacheSwitch(null));
+    // the preference nodes listened to for the switch
+    private static final Set<Preferences> listened = Collections.newSetFromMap(new WeakHashMap<>());
 
     /**
      * System property that makes WorldWind keep its tile cache in {@code <value>/WorldWindData}; read once, when
@@ -56,8 +103,22 @@ public final class WorldWindPreferences {
     private WorldWindPreferences() {
     }
 
+    // the preferences used instead of SNAP's (for tests)
+    private static volatile Preferences override;
+    // runs after the disk cache switch was read from the preferences, before it is kept (for tests)
+    static volatile Runnable afterDiskCacheRead;
+
     static Preferences preferences() {
-        return Config.instance().preferences();
+        final Preferences node = override;
+        return node != null ? node : Config.instance().preferences();
+    }
+
+    /**
+     * Uses these preferences instead of SNAP's; null for SNAP's again (for tests).
+     */
+    static void usePreferences(final Preferences node) {
+        override = node;
+        diskCacheEnabled.set(new DiskCacheSwitch(null));
     }
 
     public static List<String> getWmsServers() {
@@ -119,6 +180,142 @@ public final class WorldWindPreferences {
     public static File getCacheDir() {
         final String dir = preferences().get(CACHE_DIR, "").trim();
         return dir.isEmpty() ? null : new File(dir);
+    }
+
+    public static int getTextureCacheMB() {
+        return Math.max(0, preferences().getInt(TEXTURE_CACHE_MB, 0));
+    }
+
+    public static void setTextureCacheMB(final int megabytes) {
+        if (megabytes > 0) {
+            preferences().putInt(TEXTURE_CACHE_MB, megabytes);
+        } else {
+            preferences().remove(TEXTURE_CACHE_MB);
+        }
+    }
+
+    public static boolean isDiskCacheEnabled() {
+        final DiskCacheSwitch seen = diskCacheEnabled.get();
+        if (seen.enabled() != null) {
+            return seen.enabled();
+        }
+        final Preferences preferences = preferences();
+        listenTo(preferences);
+        final boolean enabled = preferences.getBoolean(DISK_CACHE, true);
+        final Runnable hook = afterDiskCacheRead;
+        if (hook != null) {
+            hook.run();
+        }
+        // kept only if nothing changed the switch since it was read
+        diskCacheEnabled.compareAndSet(seen, new DiskCacheSwitch(enabled));
+        return enabled;
+    }
+
+    private static void listenTo(final Preferences preferences) {
+        synchronized (listened) {
+            if (listened.add(preferences)) {
+                preferences.addPreferenceChangeListener(event -> {
+                    if (DISK_CACHE.equals(event.getKey())) {
+                        diskCacheEnabled.set(new DiskCacheSwitch(null));
+                        if (Boolean.parseBoolean(event.getNewValue())) {
+                            resumeDiskCacheWriting();
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    /**
+     * Switches the disk cache of product tiles on or off; the images shown stop or start using it with their next
+     * tile.
+     */
+    public static void setDiskCacheEnabled(final boolean enabled) {
+        preferences().putBoolean(DISK_CACHE, enabled);
+        diskCacheEnabled.set(new DiskCacheSwitch(enabled));
+        if (enabled) {
+            resumeDiskCacheWriting();
+        }
+    }
+
+    /**
+     * Switching the cache on tries writing again, if failures (a full disk, a read-only folder) switched it off.
+     */
+    private static void resumeDiskCacheWriting() {
+        final TileDiskCache cache = productTileCache;
+        if (cache != null) {
+            cache.resumeWriting();
+        }
+    }
+
+    /**
+     * Off by default; images shown after a change use the new setting.
+     */
+    public static boolean isGpuColouringEnabled() {
+        return preferences().getBoolean(GPU_COLOURING, false);
+    }
+
+    /**
+     * The limit in MB: the default if not set or not positive, and at least {@link #MIN_DISK_CACHE_MB}.
+     */
+    public static int getDiskCacheMB() {
+        final int megabytes = preferences().getInt(DISK_CACHE_MB, DEFAULT_DISK_CACHE_MB);
+        return megabytes > 0 ? Math.max(MIN_DISK_CACHE_MB, megabytes) : DEFAULT_DISK_CACHE_MB;
+    }
+
+    /**
+     * Stores the size limit and applies it to the cache; the default is not stored, so that it can change later.
+     */
+    public static void setDiskCacheMB(final int megabytes) {
+        if (megabytes > 0 && megabytes != DEFAULT_DISK_CACHE_MB) {
+            preferences().putInt(DISK_CACHE_MB, megabytes);
+        } else {
+            preferences().remove(DISK_CACHE_MB);
+        }
+        synchronized (WorldWindPreferences.class) {
+            if (productTileCache != null) {
+                productTileCache.setMaxBytes((long) getDiskCacheMB() << 20);
+            }
+        }
+    }
+
+    /**
+     * The disk cache of product tiles shared by all globes, in SNAP's cache folder; created, with its writer thread,
+     * on first use by an image while the cache is enabled.
+     */
+    public static TileDiskCache getProductTileCache() {
+        final TileDiskCache cache = productTileCache;
+        if (cache != null) {
+            return cache;
+        }
+        synchronized (WorldWindPreferences.class) {
+            if (productTileCache == null) {
+                productTileCache = new TileDiskCache(TileDiskCache.defaultRoot(), (long) getDiskCacheMB() << 20,
+                                                     TileDiskCache.newWriter());
+            }
+            return productTileCache;
+        }
+    }
+
+    /**
+     * Uses this cache as the product tile cache; null to drop it (for tests).
+     */
+    static void useProductTileCache(final TileDiskCache cache) {
+        synchronized (WorldWindPreferences.class) {
+            productTileCache = cache;
+        }
+    }
+
+    /**
+     * The disk cache of product tiles if an image has created it, else null: the options size and clear its folder
+     * without creating it.
+     */
+    public static TileDiskCache getProductTileCacheIfCreated() {
+        return productTileCache;
+    }
+
+    public static boolean isDebugOverlayEnabled() {
+        return preferences().getBoolean(DEBUG_OVERLAY, false);
     }
 
     public static boolean isLocalDemEnabled() {

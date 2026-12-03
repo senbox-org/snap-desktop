@@ -76,11 +76,14 @@ public class ImageViewGeoUtils {
         if (geoCoding == null || geoPos == null || !geoPos.isValid() || !geoCoding.canGetPixelPos()) {
             return null;
         }
-        final PixelPos pixelPos = geoCoding.getPixelPos(geoPos, null);
-        if (pixelPos == null || !pixelPos.isValid() || Double.isNaN(pixelPos.x) || Double.isNaN(pixelPos.y)) {
-            return null;
+        PixelPos pixelPos = geoCoding.getPixelPos(geoPos, null);
+        if (!isOnRaster(pixelPos, width, height) && TileGeometry.hasLongitudesBeyond180(geoCoding, width, height)) {
+            // a geo-coding whose longitudes run beyond 180 degrees (a geographic CRS from 179 to 181 east, a global
+            // grid from 0 to 360) does not wrap them: the part across the antimeridian is tried 360 degrees east and
+            // west, with the same predicate as the tiles (TileGeometry)
+            pixelPos = TileGeometry.toPixel(geoCoding, new GeoPos(geoPos), new PixelPos(), width, height, true);
         }
-        if (pixelPos.x < 0 || pixelPos.y < 0 || pixelPos.x >= width || pixelPos.y >= height) {
+        if (!isOnRaster(pixelPos, width, height)) {
             return null;
         }
         // a geo-coding may return a pixel for a position it does not cover (e.g. extrapolated tie-points):
@@ -90,6 +93,11 @@ public class ImageViewGeoUtils {
             return null;
         }
         return pixelPos;
+    }
+
+    private static boolean isOnRaster(final PixelPos pixelPos, final int width, final int height) {
+        return pixelPos != null && pixelPos.isValid() && !Double.isNaN(pixelPos.x) && !Double.isNaN(pixelPos.y) &&
+               pixelPos.x >= 0 && pixelPos.y >= 0 && pixelPos.x < width && pixelPos.y < height;
     }
 
     private static boolean isClose(final GeoPos a, final GeoPos b) {

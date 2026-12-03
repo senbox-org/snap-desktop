@@ -20,7 +20,9 @@ import org.esa.snap.rcp.SnapApp;
 import org.esa.snap.rcp.util.Dialogs;
 import org.esa.snap.runtime.Config;
 import org.esa.snap.worldwind.LocalDemTerrain;
+import org.esa.snap.worldwind.TextureBudget;
 import org.esa.snap.worldwind.WWWorldViewToolView;
+import org.esa.snap.worldwind.model.TileDiskCache;
 import org.openide.awt.Mnemonics;
 
 import javax.swing.JButton;
@@ -30,6 +32,8 @@ import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.JSpinner;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingWorker;
@@ -54,6 +58,17 @@ final class WorldWindOptionsPanel extends JPanel {
     private final JCheckBox localDemCheckBox =
             new JCheckBox("Use DEM GeoTIFFs as terrain (lat/lon grids, e.g. the Copernicus tiles SNAP downloads)");
     private final JTextField localDemDirField = new JTextField(40);
+    private final JSpinner textureCacheSpinner = new JSpinner(new SpinnerNumberModel(0, 0, 4096, 64));
+    // the budget in use: the setting or the automatic size, at most a quarter of the heap
+    private final JLabel textureInUseLabel = new JLabel();
+    private final JCheckBox diskCacheCheckBox =
+            new JCheckBox("Keep full-resolution tiles of saved products on disk, so they show at once next time");
+    private final JSpinner diskCacheSpinner = new JSpinner(new SpinnerNumberModel(WorldWindPreferences.DEFAULT_DISK_CACHE_MB,
+                                                                                  WorldWindPreferences.MIN_DISK_CACHE_MB, 1 << 20, 256));
+    private final JLabel diskCacheLabel = new JLabel(" ");
+    private final JButton clearDiskCacheButton = new JButton("Clear...");
+    private final JCheckBox gpuColouringCheckBox =
+            new JCheckBox("Colour product images on the GPU (experimental)");
     private final JTextArea wmsServersArea = new JTextArea(4, 50);
 
     WorldWindOptionsPanel(final WorldWindOptionsPanelController controller) {
@@ -85,7 +100,15 @@ final class WorldWindOptionsPanel extends JPanel {
         for (JTextComponent field : new JTextComponent[]{cacheDirField, localDemDirField, wmsServersArea}) {
             field.getDocument().addDocumentListener(documentListener);
         }
+        textureCacheSpinner.addChangeListener(e -> controller.changed());
         clearCacheButton.addActionListener(e -> clearCache());
+        diskCacheCheckBox.addItemListener(e -> {
+            diskCacheSpinner.setEnabled(diskCacheCheckBox.isSelected());
+            controller.changed();
+        });
+        diskCacheSpinner.addChangeListener(e -> controller.changed());
+        clearDiskCacheButton.addActionListener(e -> clearDiskCache());
+        gpuColouringCheckBox.addItemListener(e -> controller.changed());
     }
 
     private void initComponents() {
@@ -110,6 +133,30 @@ final class WorldWindOptionsPanel extends JPanel {
 
         addSection(c, localDemCheckBox);
         addRow(c, withBrowseButton(localDemDirField));
+
+        final JPanel texturePanel = new JPanel(new BorderLayout(8, 0));
+        texturePanel.add(new JLabel("Texture cache (MB, 0 = automatic):"), BorderLayout.WEST);
+        final JPanel spinnerPanel = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0));
+        spinnerPanel.add(textureCacheSpinner);
+        spinnerPanel.add(textureInUseLabel);
+        texturePanel.add(spinnerPanel, BorderLayout.CENTER);
+        addSection(c, texturePanel);
+
+        addSection(c, diskCacheCheckBox);
+        final JPanel diskCachePanel = new JPanel(new BorderLayout(8, 0));
+        diskCachePanel.add(new JLabel("Product tile cache limit (MB):"), BorderLayout.WEST);
+        final JPanel diskSpinnerPanel = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0));
+        diskSpinnerPanel.add(diskCacheSpinner);
+        diskCachePanel.add(diskSpinnerPanel, BorderLayout.CENTER);
+        addRow(c, diskCachePanel);
+        final JPanel diskClearPanel = new JPanel(new BorderLayout(4, 0));
+        diskClearPanel.add(diskCacheLabel, BorderLayout.CENTER);
+        diskClearPanel.add(clearDiskCacheButton, BorderLayout.EAST);
+        addRow(c, diskClearPanel);
+
+        gpuColouringCheckBox.setToolTipText("Colour changes then show at once instead of rendering the images again; " +
+                                            "applies to images shown from now on");
+        addSection(c, gpuColouringCheckBox);
 
         addSection(c, new JLabel("WMS servers of \"Add WMS\" in the Analysis view, one address per line:"));
         addRow(c, new JScrollPane(wmsServersArea));
@@ -196,6 +243,62 @@ final class WorldWindOptionsPanel extends JPanel {
         }.execute();
     }
 
+    private void updateDiskCacheLabel() {
+        diskCacheLabel.setText("Product tiles on disk: computing size...");
+        new SwingWorker<Long, Void>() {
+            @Override
+            protected Long doInBackground() {
+                // without creating the cache and its writer, which a disabled cache does not need
+                final TileDiskCache cache = WorldWindPreferences.getProductTileCacheIfCreated();
+                return cache != null ? cache.size() : TileDiskCache.sizeOf(TileDiskCache.defaultRoot());
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    diskCacheLabel.setText("Product tiles on disk: " + TileCache.formatSize(get()));
+                } catch (Exception e) {
+                    diskCacheLabel.setText("Product tiles on disk");
+                }
+            }
+        }.execute();
+    }
+
+    private void clearDiskCache() {
+        final Dialogs.Answer answer = Dialogs.requestDecision("Clear Product Tile Cache",
+                "Delete all product tiles kept on disk in\n" + TileDiskCache.defaultRoot() +
+                "?\nThey are rendered again when needed.", false, null);
+        if (answer != Dialogs.Answer.YES) {
+            return;
+        }
+        clearDiskCacheButton.setEnabled(false);
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() {
+                final TileDiskCache cache = WorldWindPreferences.getProductTileCacheIfCreated();
+                if (cache != null) {
+                    cache.clear();
+                } else {
+                    TileDiskCache.clear(TileDiskCache.defaultRoot());
+                }
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                clearDiskCacheButton.setEnabled(true);
+                updateDiskCacheLabel();
+            }
+        }.execute();
+    }
+
+    /**
+     * Shows the texture budget in use, which the heap may limit below the setting.
+     */
+    private void showTextureInUse() {
+        textureInUseLabel.setText("  in use: " + TextureBudget.effectiveMB() + " MB (at most a quarter of the memory)");
+    }
+
     void load() {
         final Preferences preferences = Config.instance().preferences();
         useFlatEarthCheckBox.setSelected(preferences.getBoolean(WWWorldViewToolView.useFlatEarth, false));
@@ -205,8 +308,15 @@ final class WorldWindOptionsPanel extends JPanel {
         localDemCheckBox.setSelected(WorldWindPreferences.isLocalDemEnabled());
         localDemDirField.setText(WorldWindPreferences.getLocalDemDir().getPath());
         localDemDirField.setEnabled(localDemCheckBox.isSelected());
+        textureCacheSpinner.setValue(WorldWindPreferences.getTextureCacheMB());
+        showTextureInUse();
         wmsServersArea.setText(String.join("\n", WorldWindPreferences.getWmsServers()));
+        diskCacheCheckBox.setSelected(WorldWindPreferences.isDiskCacheEnabled());
+        diskCacheSpinner.setValue(WorldWindPreferences.getDiskCacheMB());
+        diskCacheSpinner.setEnabled(diskCacheCheckBox.isSelected());
+        gpuColouringCheckBox.setSelected(WorldWindPreferences.isGpuColouringEnabled());
         updateCacheLabel();
+        updateDiskCacheLabel();
     }
 
     void store() {
@@ -224,6 +334,14 @@ final class WorldWindOptionsPanel extends JPanel {
 
         WorldWindPreferences.setWmsServers(WorldWindPreferences.parseLines(wmsServersArea.getText()));
 
+        final int textureCacheMB = (Integer) textureCacheSpinner.getValue();
+        final boolean textureChanged = textureCacheMB != WorldWindPreferences.getTextureCacheMB();
+        WorldWindPreferences.setTextureCacheMB(textureCacheMB);
+
+        WorldWindPreferences.setDiskCacheEnabled(diskCacheCheckBox.isSelected());
+        WorldWindPreferences.setDiskCacheMB((Integer) diskCacheSpinner.getValue());
+        preferences.putBoolean(WorldWindPreferences.GPU_COLOURING, gpuColouringCheckBox.isSelected());
+
         try {
             preferences.flush();
         } catch (BackingStoreException e) {
@@ -231,6 +349,10 @@ final class WorldWindOptionsPanel extends JPanel {
         }
         if (demChanged) {
             LocalDemTerrain.reload();
+        }
+        if (textureChanged) {
+            TextureBudget.applyToAll();
+            showTextureInUse();
         }
     }
 

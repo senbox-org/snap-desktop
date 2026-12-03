@@ -30,7 +30,11 @@ import java.awt.*;
  * Displays the layer list in a viewport corner.
  */
 public class LayerPanelLayer extends LayerManagerLayer {
-    private static final String[] HIDDEN_LAYERS = {
+    /**
+     * Layers not listed to the user: drawn as background or tools, they are not meant to be switched off.
+     * Also used by the Layers popup of the analysis view.
+     */
+    static final String[] HIDDEN_LAYERS = {
             "Atmosphere", "World Map", "Compass", "Stars", "NASA Blue Marble Image", "Measure Tool"
     };
 
@@ -41,7 +45,7 @@ public class LayerPanelLayer extends LayerManagerLayer {
         wwd.getModel().getLayers().addPropertyChangeListener(event -> update());
     }
 
-    private static boolean isHidden(final Layer layer) {
+    static boolean isHidden(final Layer layer) {
         final String name = layer.getName();
         if (name == null) {
             return false;
