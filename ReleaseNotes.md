@@ -1,5 +1,12 @@
 Release Notes - Sentinel Application Platform
 =============================================
+
+# New in SNAP 15.0.0
+    [SNAP-4338] Add spectral noise reduction filter
+    [SNAP-4336] Add GeoPackage format to spectral library IO formats
+    [SNAP-3849] OutOfMemory exception when exporting pixel info to clipboard
+    [SNAP-389] Valid integer value -2147483648 not parseable by Band Maths
+
 # New in SNAP 14.0.3
     [SNAP-4381] Implement persistence of NASA bow-tie GeoCoding for NetCDF export
     [SNAP-4376] GeocodingFactory shall check for sub-pixel accuracy
