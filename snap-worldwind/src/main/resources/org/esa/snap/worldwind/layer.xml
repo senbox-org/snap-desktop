@@ -26,6 +26,12 @@
             <attr name="showIn3DToolView" stringvalue="true"/>
             <attr name="position" intvalue="400"/>
         </file>
+        <file name="ViewExtentLayer">
+            <attr name="WWLayerClass" stringvalue="org.esa.snap.worldwind.layers.ViewExtentLayer"/>
+            <attr name="showInWorldMapToolView" stringvalue="false"/>
+            <attr name="showIn3DToolView" stringvalue="true"/>
+            <attr name="position" intvalue="500"/>
+        </file>
     </folder>
 
 </filesystem>

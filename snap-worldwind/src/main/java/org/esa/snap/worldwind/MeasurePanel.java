@@ -29,6 +29,7 @@ import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
+import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.JToggleButton;
 import java.awt.Color;
@@ -42,8 +43,10 @@ import java.util.Locale;
 /**
  * Distance and area measurement on the globe, and the terrain profile along the measured line (or under the cursor
  * while nothing is measured). Uses WorldWind's {@link MeasureTool} and {@link TerrainProfileLayer}.
+ * <p>
+ * Shown in a small window of the view's toolbar, which stays open while the globe is clicked to measure.
  */
-class MeasurePanel extends JPanel {
+class MeasurePanel extends JPanel implements AnalysisToolBar.Measuring {
 
     static final String TERRAIN_PROFILE_NAME = "Terrain Profile";
 
@@ -73,6 +76,7 @@ class MeasurePanel extends JPanel {
     private final JToggleButton measureButton = new JToggleButton("Measure");
     private final JLabel resultLabel = new JLabel(" ");
     private final JComboBox<Shape> shapeCombo = new JComboBox<>(Shape.values());
+    private final JCheckBox profileCheck;
 
     MeasurePanel(final WorldWindow wwd) {
         super(new GridLayout(0, 1, 2, 2));
@@ -92,7 +96,7 @@ class MeasurePanel extends JPanel {
         profileLayer.setEventSource(wwd);
         profileLayer.setFollow(TerrainProfileLayer.FOLLOW_CURSOR);
         profileLayer.setZeroBased(false);
-        // the layer list is in the lower left corner; keep the graph above the scale bar on the right
+        // keep the graph above the scale bar on the right
         profileLayer.setPosition(AVKey.SOUTHEAST);
         profileLayer.setLocationOffset(new Vec4(0, 40, 0));
         profileLayer.setEnabled(false);
@@ -113,7 +117,7 @@ class MeasurePanel extends JPanel {
             measureButton.setSelected(false);
             measureTool.setArmed(false);
         });
-        final JCheckBox profileCheck = new JCheckBox("Terrain profile", false);
+        profileCheck = new JCheckBox("Terrain profile", false);
         profileCheck.setToolTipText("Elevation along the measured line, or under the cursor");
         profileCheck.addActionListener(e -> {
             profileLayer.setEnabled(profileCheck.isSelected());
@@ -129,6 +133,31 @@ class MeasurePanel extends JPanel {
         add(row);
         add(resultLabel);
         add(profileCheck);
+    }
+
+    @Override
+    public JComponent getComponent() {
+        return this;
+    }
+
+    @Override
+    public boolean isArmed() {
+        return measureTool.isArmed();
+    }
+
+    /**
+     * Stops measuring when the measure window is hidden, keeping the measured shape. The terrain profile is switched
+     * off too: its graph would otherwise stay on the globe with its check box out of reach.
+     */
+    @Override
+    public void disarm() {
+        measureTool.setArmed(false);
+        measureButton.setSelected(false);
+        if (profileLayer.isEnabled() || profileCheck.isSelected()) {
+            profileCheck.setSelected(false);
+            profileLayer.setEnabled(false);
+            wwd.redraw();
+        }
     }
 
     private void measureChanged(final PropertyChangeEvent event) {
