@@ -1,7 +1,6 @@
 package org.esa.snap.worldwind.productlibrary;
 
 import com.bc.ceres.glayer.swing.LayerCanvas;
-import org.apache.commons.math3.util.FastMath;
 import org.esa.snap.rcp.util.Dialogs;
 import org.esa.snap.remote.products.repository.geometry.PolygonArea;
 
@@ -54,7 +53,7 @@ public class Map2DMouseHandler extends MouseAdapter {
     @Override
     public void mouseWheelMoved(MouseWheelEvent mouseWheelEvent) {
         int wheelRotation = -mouseWheelEvent.getWheelRotation();
-        double newZoomFactor = this.layerCanvas.getViewport().getZoomFactor() * FastMath.pow(1.1, wheelRotation);
+        double newZoomFactor = this.layerCanvas.getViewport().getZoomFactor() * Math.pow(1.1, wheelRotation);
         this.layerCanvas.getViewport().setZoomFactor(newZoomFactor);
     }
 
