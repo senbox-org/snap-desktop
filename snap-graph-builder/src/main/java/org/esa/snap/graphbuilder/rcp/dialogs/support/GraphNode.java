@@ -24,7 +24,6 @@ import com.bc.ceres.binding.dom.DomConverter;
 import com.bc.ceres.binding.dom.DomElement;
 import com.bc.ceres.binding.dom.XppDomElement;
 import com.thoughtworks.xstream.io.xml.xppdom.XppDom;
-import org.apache.commons.math3.util.FastMath;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.gpf.GPF;
 import org.esa.snap.core.gpf.OperatorSpi;
@@ -551,8 +550,8 @@ public class GraphNode {
                 theta = -(Math.PI + theta);
         } else if (headX < tailX && headY > tailY)
             theta = 2 * Math.PI - theta;
-        final double cosTheta = FastMath.cos(theta);
-        final double sinTheta = FastMath.sin(theta);
+        final double cosTheta = Math.cos(theta);
+        final double sinTheta = Math.sin(theta);
 
         final Point p2 = new Point(-8, -3);
         final Point p3 = new Point(-8, +3);

@@ -19,7 +19,6 @@ import com.bc.ceres.binding.dom.DomElement;
 import com.bc.ceres.binding.dom.XppDomElement;
 import com.bc.ceres.core.ProgressMonitor;
 import com.thoughtworks.xstream.io.xml.xppdom.XppDom;
-import org.apache.commons.math3.util.FastMath;
 import org.esa.snap.core.gpf.GPF;
 import org.esa.snap.core.gpf.OperatorSpi;
 import org.esa.snap.core.gpf.OperatorSpiRegistry;
@@ -493,8 +492,8 @@ public class GraphExecuter extends Observable {
             double x2 = o2.getPos().getX();
             double y2 = o2.getPos().getY();
 
-            double h1 = FastMath.hypot(x1, y1);
-            double h2 = FastMath.hypot(x2, y2);
+            double h1 = Math.hypot(x1, y1);
+            double h2 = Math.hypot(x2, y2);
 
             return Double.compare(h2, h1);
         }
