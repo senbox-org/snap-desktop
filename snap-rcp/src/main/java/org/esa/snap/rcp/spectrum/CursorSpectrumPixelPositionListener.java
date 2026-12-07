@@ -6,13 +6,13 @@ import org.esa.snap.ui.PixelPositionListener;
 import javax.swing.*;
 import java.awt.event.MouseEvent;
 
-public class CursorSpectrumPixelPositionListener implements PixelPositionListener {
+class CursorSpectrumPixelPositionListener implements PixelPositionListener {
 
     private final SpectrumTopComponent topComponent;
     private final WorkerChain workerChain;
     private final WorkerChainSupport support;
 
-    public CursorSpectrumPixelPositionListener(SpectrumTopComponent topComponent) {
+    CursorSpectrumPixelPositionListener(SpectrumTopComponent topComponent) {
         this.topComponent = topComponent;
         workerChain = new WorkerChain();
         support = new WorkerChainSupport() {
