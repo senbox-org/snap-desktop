@@ -1,5 +1,6 @@
 package org.esa.snap.ui.product.spectrum;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.ProductData;
 import org.junit.Test;
@@ -34,13 +35,14 @@ public class DisplayableSpectrumTest {
     }
 
     @Test
+    @STTM("SNAP-4235")
     public void testNewDisplayableSpectrumIsSetUpCorrectlyWithBands() {
         String spectrumName = "name";
         SpectrumBand[] spectralBands = new SpectrumBand[2];
         for (int i = 0; i < spectralBands.length; i++) {
             Band band = createBand(i);
             band.setUnit("unit");
-            spectralBands[i] = new SpectrumBand(band, true);
+            spectralBands[i] = new SpectrumBand(band, i % 2 == 0);
         }
         DisplayableSpectrum displayableSpectrum = new DisplayableSpectrum(spectrumName, spectralBands, 1);
 
@@ -48,9 +50,33 @@ public class DisplayableSpectrumTest {
         assertEquals("unit", displayableSpectrum.getUnit());
         assertTrue(displayableSpectrum.hasBands());
         assertEquals(2, displayableSpectrum.getSpectralBands().length);
-        assertEquals(2, displayableSpectrum.getSelectedBands().length);
-        assertTrue(displayableSpectrum.isBandSelected(0));
-        assertTrue(displayableSpectrum.isBandSelected(1));
+        assertEquals(1, displayableSpectrum.getSelectedBands().length);
+        assertEquals(true, displayableSpectrum.isBandSelected(0));
+        assertEquals(false, displayableSpectrum.isBandSelected(1));
+    }
+
+    @Test
+    @STTM("SNAP-4235")
+    public void testDisplayableSpectrumWithBandsIsClonedCorrectly() {
+        String spectrumName = "name";
+        SpectrumBand[] spectralBands = new SpectrumBand[2];
+        for (int i = 0; i < spectralBands.length; i++) {
+            Band band = createBand(i);
+            band.setUnit("unit");
+            spectralBands[i] = new SpectrumBand(band, i % 2 == 0);
+        }
+        DisplayableSpectrum source = new DisplayableSpectrum(spectrumName, spectralBands, 1);
+
+        final DisplayableSpectrum clone = DisplayableSpectrum.createClone(source);
+
+        assertNotSame(source, clone);
+        assertEquals(source.getName(), clone.getName());
+        assertEquals(source.getUnit(), clone.getUnit());
+        assertEquals(source.hasBands(), clone.hasBands());
+        assertArrayEquals(source.getSpectralBands(), clone.getSpectralBands());
+        assertArrayEquals(source.getSelectedBands(), clone.getSelectedBands());
+        assertEquals(source.isBandSelected(0), clone.isBandSelected(0));
+        assertEquals(source.isBandSelected(1), clone.isBandSelected(1));
     }
 
     @Test

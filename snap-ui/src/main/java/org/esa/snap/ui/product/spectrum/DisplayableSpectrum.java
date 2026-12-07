@@ -24,6 +24,10 @@ public class DisplayableSpectrum implements Spectrum {
     private boolean isSelected;
     private String unit;
 
+    public static DisplayableSpectrum createClone(DisplayableSpectrum source) {
+        return new DisplayableSpectrum(source);
+    }
+
     public DisplayableSpectrum(String spectrumName, int symbolIndex) {
         this(spectrumName, new SpectrumBand[]{}, symbolIndex);
     }
@@ -39,6 +43,23 @@ public class DisplayableSpectrum implements Spectrum {
             addBand(spectralBand);
         }
         setSelected(true);
+    }
+
+    /**
+     * Copies the display state and band selections while retaining references to the product bands.
+     */
+    private DisplayableSpectrum(DisplayableSpectrum source) {
+        name = source.name;
+        lineStyle = source.lineStyle;
+        color = source.color;
+        symbolIndex = source.symbolIndex;
+        symbolSize = source.symbolSize;
+        isSelected = source.isSelected;
+        unit = source.unit;
+        bands = new ArrayList<>(source.bands.size());
+        for (SpectrumBand band : source.bands) {
+            bands.add(new SpectrumBand(band.getOriginalBand(), band.isSelected()));
+        }
     }
 
     public void addBand(SpectrumBand band) {
