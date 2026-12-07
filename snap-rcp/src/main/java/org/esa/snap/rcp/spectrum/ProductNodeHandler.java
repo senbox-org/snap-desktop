@@ -86,26 +86,26 @@ class ProductNodeHandler extends ProductNodeListenerAdapter {
         if (bandProduct != spectrumTopComponent.getCurrentProduct() && !spectrumTopComponent.getSecondaryProducts().contains(bandProduct)) {
             return;
         }
-        DisplayableSpectrum[] allSpectra = spectrumTopComponent.getProductToSpectraMap().get(bandProduct);
+        DisplayableSpectrum[] spectraOfProduct = spectrumTopComponent.getSpectraOfProduct(bandProduct);
         BandGroup autoGrouping = bandProduct.getAutoGrouping();
         if (autoGrouping != null) {
             final int bandIndex = autoGrouping.indexOf(band.getName());
             final DisplayableSpectrum spectrum;
             if (bandIndex != -1) {
-                spectrum = allSpectra[bandIndex];
+                spectrum = spectraOfProduct[bandIndex];
             } else {
-                spectrum = allSpectra[allSpectra.length - 1];
+                spectrum = spectraOfProduct[spectraOfProduct.length - 1];
             }
             spectrum.addBand(new SpectrumBand(band, spectrum.isSelected()));
         } else {
-            allSpectra[0].addBand(new SpectrumBand(band, true));
+            spectraOfProduct[0].addBand(new SpectrumBand(band, true));
         }
     }
 
     private void removeBandFromSpectra(Band band) {
         Product bandProduct = band.getProduct();
-        DisplayableSpectrum[] allSpectra = spectrumTopComponent.getProductToSpectraMap().get(bandProduct);
-        for (DisplayableSpectrum displayableSpectrum : allSpectra) {
+        DisplayableSpectrum[] spectraOfProduct = spectrumTopComponent.getSpectraOfProduct(bandProduct);
+        for (DisplayableSpectrum displayableSpectrum : spectraOfProduct) {
             Band[] spectralBands = displayableSpectrum.getSpectralBands();
             for (int j = 0; j < spectralBands.length; j++) {
                 Band spectralBand = spectralBands[j];

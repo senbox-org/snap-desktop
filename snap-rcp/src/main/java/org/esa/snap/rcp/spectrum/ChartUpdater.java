@@ -210,7 +210,7 @@ class ChartUpdater {
         }
     }
 
-    private List<XYSeries> createXYSeriesFromPin(Placemark pin, int seriesIndex, List<DisplayableSpectrum> spectra, JFreeChart chart) {
+    private List<XYSeries> createXYSeriesFromPin(Placemark pin, int seriesCount, List<DisplayableSpectrum> spectra, JFreeChart chart) {
         List<XYSeries> pinSeries = new ArrayList<>();
         Color pinColor = PlacemarkUtils.getPlacemarkColor(pin, spectrumTopComponent.getCurrentView());
         int numberOfSpectra = spectra.size();
@@ -219,7 +219,7 @@ class ChartUpdater {
             if (numberOfSpectra == 1) {
                 seriesKey = spectrum.getName() + "_" + pin.getLabel();
             } else {
-                seriesKey = "[" + seriesIndex + "]" + spectrum.getName() + "_" + pin.getLabel();
+                seriesKey = "[" + seriesCount + "]" + spectrum.getName() + "_" + pin.getLabel();
             }
             XYSeries series = new XYSeries(seriesKey);
             final Band[] spectralBands = spectrum.getSelectedBands();
@@ -243,8 +243,8 @@ class ChartUpdater {
                     series.add(wavelength, energy);
                 }
             }
-            updateRenderer(seriesIndex, pinColor, spectrum, chart);
-            seriesIndex++;
+            updateRenderer(seriesCount, pinColor, spectrum, chart);
+            seriesCount++;
             pinSeries.add(series);
         }
         return pinSeries;
