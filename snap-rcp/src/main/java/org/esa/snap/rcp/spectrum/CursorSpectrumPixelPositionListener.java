@@ -62,16 +62,19 @@ class CursorSpectrumPixelPositionListener implements PixelPositionListener {
 
         @Override
         protected Void doInBackground() throws Exception {
-            if (shouldUpdateCursorPosition()) {
-                topComponent.removeCursorSpectraFromDataset();
-            }
             return null;
         }
 
         @Override
         protected void done() {
-            topComponent.updateChart();
-            support.removeWorkerAndStartNext(this);
+            try {
+                if (shouldUpdateCursorPosition()) {
+                    topComponent.removeCursorSpectraFromDataset();
+                }
+                topComponent.updateChart();
+            } finally {
+                support.removeWorkerAndStartNext(this);
+            }
         }
     }
 
@@ -82,6 +85,7 @@ class CursorSpectrumPixelPositionListener implements PixelPositionListener {
         private final int pixelY;
         private final int currentLevel;
         private final boolean adjustAxes;
+        private boolean messageShown;
         private final WorkerChainSupport support;
 
         CursorSpectraUpdater(boolean pixelPosValid, int pixelX, int pixelY, int currentLevel, boolean adjustAxes,
@@ -97,12 +101,14 @@ class CursorSpectrumPixelPositionListener implements PixelPositionListener {
         @Override
         protected Void doInBackground() throws Exception {
             if (shouldUpdateCursorPosition()) {
-                topComponent.setPrepareForUpdateMessage();
-                Waiter waiter = new Waiter();
-                waiter.execute();
+                // XYPlot iterates over its annotations while painting on the EDT.
+                SwingUtilities.invokeLater(() -> {
+                    if (!isDone() && shouldUpdateCursorPosition()) {
+                        topComponent.setPrepareForUpdateMessage();
+                        messageShown = true;
+                    }
+                });
                 topComponent.updateData(pixelX, pixelY, currentLevel, pixelPosValid);
-                waiter.cancel(true);
-                topComponent.clearPrepareForUpdateMessage();
             }
             return null;
         }
@@ -110,6 +116,9 @@ class CursorSpectrumPixelPositionListener implements PixelPositionListener {
         @Override
         protected void done() {
             try {
+                if (messageShown) {
+                    topComponent.clearPrepareForUpdateMessage();
+                }
                 topComponent.updateChart(adjustAxes);
             } finally {
                 support.removeWorkerAndStartNext(this);
@@ -117,20 +126,4 @@ class CursorSpectrumPixelPositionListener implements PixelPositionListener {
         }
     }
 
-    private class Waiter extends SwingWorker<Void, Void> {
-
-        @Override
-        protected Void doInBackground() throws Exception {
-            Thread.sleep(1000);
-
-            return null;
-        }
-
-        @Override
-        protected void done() {
-        }
-
-        void clearMessage() {
-        }
-    }
 }

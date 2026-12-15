@@ -174,6 +174,8 @@ public class SpectrumTopComponent extends ToolTopComponent {
         currentView = view;
         if (oldView != currentView) {
             if (oldView != null) {
+                // Pins without a geographic position depend on the displayed raster.
+                chartHandler.clearPositionCaches();
                 oldView.removePropertyChangeListener(ProductSceneView.PROPERTY_NAME_SELECTED_PIN, pinSelectionChangeListener);
             }
             if (currentView != null) {
@@ -790,6 +792,7 @@ public class SpectrumTopComponent extends ToolTopComponent {
             DisplayableSpectrum[] spectraFromUngroupedBands = createSpectraFromUngroupedBands(availableSpectralBands, 1, 0);
             spectra.addAll(Arrays.asList(spectraFromUngroupedBands));
         }
+        spectra.removeIf(spectrum -> spectrum.getSpectralBands().length == 0);
         productToSpectraMap.put(product, spectra.toArray(new DisplayableSpectrum[0]));
     }
 

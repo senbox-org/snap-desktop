@@ -51,10 +51,19 @@ class ChartUpdater {
     private int rasterLevel;
     private final Range[] plotBounds;
     private XYSeriesCollection dataset;
-    private Point2D modelP;
-    private GeoPos geoPos;
-    private final Map<Product, ProductCoverage> productCoverageMap = new IdentityHashMap<>();
-    private final Map<GeoCoding, PixelPos> pixelPosMap = new IdentityHashMap<>();
+    private SamplePosition cursorPosition;
+
+    private static final class SamplePosition {
+        final Point2D modelPos;
+        final GeoPos geoPos;
+        final Map<Product, ProductCoverage> coverage = new IdentityHashMap<>();
+        final Map<GeoCoding, PixelPos> pixels = new IdentityHashMap<>();
+
+        SamplePosition(Point2D modelPos, GeoPos geoPos) {
+            this.modelPos = modelPos;
+            this.geoPos = geoPos;
+        }
+    }
 
     private enum ProductCoverage {
         COMPATIBLE, INSIDE_INTERSECTION, OUTSIDE_INTERSECTION
@@ -73,28 +82,36 @@ class ChartUpdater {
     }
 
     void clearPositionCaches() {
-        productCoverageMap.clear();
-        pixelPosMap.clear();
+        pinToEnergies.clear();
+        if (cursorPosition != null) {
+            cursorPosition.coverage.clear();
+            cursorPosition.pixels.clear();
+        }
     }
 
     void setPosition(int pixelX, int pixelY, int level, boolean pixelPosInRasterBounds) {
-        clearPositionCaches();
-        geoPos = null;
         rasterPixelX = pixelX;
         rasterPixelY = pixelY;
         rasterLevel = level;
         this.pixelPosInRasterBounds = pixelPosInRasterBounds;
         final AffineTransform i2m = spectrumTopComponent.getCurrentView().getBaseImageLayer().getImageToModelTransform(level);
-        modelP = i2m.transform(new Point2D.Double(pixelX + 0.5, pixelY + 0.5), new Point2D.Double());
-        if (pixelPosInRasterBounds) {
-            final RasterDataNode raster = spectrumTopComponent.getCurrentView().getRaster();
-            final GeoCoding geoCoding = raster.getGeoCoding();
-            if (geoCoding != null && geoCoding.canGetGeoPos()) {
-                final PixelPos pos = new PixelPos();
-                raster.getMultiLevelModel().getModelToImageTransform(0).transform(modelP, pos);
-                geoPos = geoCoding.getGeoPos(pos, null);
-            }
+        final Point2D modelPos = i2m.transform(new Point2D.Double(pixelX + 0.5, pixelY + 0.5), null);
+        cursorPosition = new SamplePosition(modelPos, pixelPosInRasterBounds ? getGeoPos(modelPos) : null);
+    }
+
+    private GeoPos getGeoPos(Point2D modelPos) {
+        final var view = spectrumTopComponent.getCurrentView();
+        if (view == null || modelPos == null) {
+            return null;
         }
+        final RasterDataNode raster = view.getRaster();
+        final GeoCoding coding = raster.getGeoCoding();
+        if (coding == null || !coding.canGetGeoPos()) {
+            return null;
+        }
+        final PixelPos pos = new PixelPos();
+        raster.getMultiLevelModel().getModelToImageTransform(0).transform(modelPos, pos);
+        return pos.isValid() ? coding.getGeoPos(pos, null) : null;
     }
 
     void updateData(JFreeChart chart, List<DisplayableSpectrum> spectra) {
@@ -172,7 +189,7 @@ class ChartUpdater {
 
     private void fillDatasetWithCursorSeries(List<DisplayableSpectrum> spectra, XYSeriesCollection dataset, JFreeChart chart) {
         showsValidCursorSpectra = false;
-        if (modelP == null || !pixelPosInRasterBounds || !spectrumTopComponent.isShowingCursorSpectrum()
+        if (cursorPosition == null || !pixelPosInRasterBounds || !spectrumTopComponent.isShowingCursorSpectrum()
                 || spectrumTopComponent.getCurrentView() == null) {
             return;
         }
@@ -181,15 +198,11 @@ class ChartUpdater {
             final XYSeries series = new XYSeries(spectrum.getName());
             final Band[] bands = spectrum.getSelectedBands();
             if (bands.length > 0) {
-                final Product product = bands[0].getProduct();
-                final ProductCoverage coverage = productCoverageMap.computeIfAbsent(product, this::determineProductCoverage);
-                if (coverage == ProductCoverage.COMPATIBLE) {
+                final ProductCoverage coverage = getCoverage(cursorPosition, bands[0].getProduct());
+                if (coverage != ProductCoverage.OUTSIDE_INTERSECTION) {
                     for (Band band : bands) {
-                        addModelSample(band, series);
-                    }
-                } else if (coverage == ProductCoverage.INSIDE_INTERSECTION) {
-                    for (Band band : bands) {
-                        addGeocodedSample(band, series);
+                        final int level = getLevel(band.getMultiLevelModel());
+                        addEnergy(series, band, readEnergy(cursorPosition, coverage, band, level));
                     }
                 }
             }
@@ -199,7 +212,11 @@ class ChartUpdater {
         }
     }
 
-    private ProductCoverage determineProductCoverage(Product product) {
+    private ProductCoverage getCoverage(SamplePosition position, Product product) {
+        return position.coverage.computeIfAbsent(product, p -> determineProductCoverage(p, position.geoPos));
+    }
+
+    private ProductCoverage determineProductCoverage(Product product, GeoPos geoPos) {
         final Geometry intersection = spectrumTopComponent.getProductIntersection(product);
         if (intersection == null) {
             return ProductCoverage.COMPATIBLE;
@@ -213,60 +230,57 @@ class ChartUpdater {
         return ProductCoverage.OUTSIDE_INTERSECTION;
     }
 
-    private void addGeocodedSample(Band band, XYSeries series) {
-        final GeoCoding coding = band.getGeoCoding();
-        if (coding == null || !coding.canGetPixelPos()) {
-            return;
-        }
-        // Cache failed lookups too. All cached positions are in the full-resolution grid.
-        if (!pixelPosMap.containsKey(coding)) {
-            pixelPosMap.put(coding, coding.getPixelPos(geoPos, null));
-        }
-        final PixelPos pos = pixelPosMap.get(coding);
-        if (pos == null || !pos.isValid()) {
-            return;
+    private double readEnergy(SamplePosition position, ProductCoverage coverage, Band band, int level) {
+        if (coverage == ProductCoverage.OUTSIDE_INTERSECTION) {
+            return band.getGeophysicalNoDataValue();
         }
         final MultiLevelModel model = band.getMultiLevelModel();
-        final int level = getLevel(model);
-        Point2D levelPos = pos;
-        if (level != 0) {
-            final Point2D bandModelPos = model.getImageToModelTransform(0).transform(pos, null);
-            levelPos = model.getModelToImageTransform(level).transform(bandModelPos, null);
+        Point2D modelPos = position.modelPos;
+        if (coverage == ProductCoverage.INSIDE_INTERSECTION) {
+            final GeoCoding coding = band.getGeoCoding();
+            if (coding == null || !coding.canGetPixelPos()) {
+                return band.getGeophysicalNoDataValue();
+            }
+            // Keep full-resolution coordinates, including failed lookups, for this position only.
+            if (!position.pixels.containsKey(coding)) {
+                position.pixels.put(coding, coding.getPixelPos(position.geoPos, null));
+            }
+            final PixelPos pixel = position.pixels.get(coding);
+            if (pixel == null || !pixel.isValid()) {
+                return band.getGeophysicalNoDataValue();
+            }
+            if (level == 0) {
+                return readSample(band, pixel.getX(), pixel.getY(), level);
+            }
+            modelPos = model.getImageToModelTransform(0).transform(pixel, null);
+        } else if (position == cursorPosition && level == rasterLevel &&
+                band.getImageToModelTransform().equals(spectrumTopComponent.getCurrentView().getRaster().getImageToModelTransform())) {
+            return readSample(band, rasterPixelX, rasterPixelY, level);
         }
-        addSample(band, levelPos.getX(), levelPos.getY(), level, series);
+        if (modelPos == null) {
+            return band.getGeophysicalNoDataValue();
+        }
+        final Point2D pixel = model.getModelToImageTransform(level).transform(modelPos, null);
+        return readSample(band, pixel.getX(), pixel.getY(), level);
     }
 
-    private void addModelSample(Band band, XYSeries series) {
-        final MultiLevelModel model = band.getMultiLevelModel();
-        final int level = getLevel(model);
-        final RasterDataNode raster = spectrumTopComponent.getCurrentView().getRaster();
-        if (level == rasterLevel && band.getImageToModelTransform().equals(raster.getImageToModelTransform())) {
-            addSample(band, rasterPixelX, rasterPixelY, level, series);
-        } else {
-            final Point2D pos = model.getModelToImageTransform(level).transform(modelP, null);
-            addSample(band, pos.getX(), pos.getY(), level, series);
+    private double readSample(Band band, double x, double y, int level) {
+        if (Double.isFinite(x) && Double.isFinite(y)) {
+            final int pixelX = (int) Math.floor(x);
+            final int pixelY = (int) Math.floor(y);
+            if (coordinatesAreInRasterBounds(band, pixelX, pixelY, level) && isPixelValid(band, pixelX, pixelY, level)) {
+                return ProductUtils.getGeophysicalSampleAsDouble(band, pixelX, pixelY, level);
+            }
+        }
+        return band.getGeophysicalNoDataValue();
+    }
+
+    private static void addEnergy(XYSeries series, Band band, double energy) {
+        if (!Double.isNaN(energy) && energy != band.getGeophysicalNoDataValue()) {
+            series.add(band.getSpectralWavelength(), energy);
         }
     }
 
-    private void addSample(Band band, double x, double y, int level, XYSeries series) {
-        if (!Double.isFinite(x) || !Double.isFinite(y)) {
-            return;
-        }
-        final int pixelX = (int) Math.floor(x);
-        final int pixelY = (int) Math.floor(y);
-        if (coordinatesAreInRasterBounds(band, pixelX, pixelY, level) && isPixelValid(band, pixelX, pixelY, level)) {
-            addToSeries(band, pixelX, pixelY, level, series, band.getSpectralWavelength());
-        }
-    }
-
-    private void addToSeries(Band spectralBand, int x, int y, int level, XYSeries series, double wavelength) {
-        final double energy = ProductUtils.getGeophysicalSampleAsDouble(spectralBand, x, y, level);
-        if (energy != spectralBand.getGeophysicalNoDataValue()) {
-            series.add(wavelength, energy);
-        }
-    }
-
-    //todo code duplication with pixelinfoviewmodelupdater - move to single class - tf 20151119
     private boolean coordinatesAreInRasterBounds(RasterDataNode raster, int x, int y, int level) {
         final RenderedImage levelImage = raster.getSourceImage().getImage(level);
         return x >= 0 && y >= 0 && x < levelImage.getWidth() && y < levelImage.getHeight();
@@ -281,6 +295,8 @@ class ChartUpdater {
     }
 
     private List<XYSeries> createXYSeriesFromPin(Placemark pin, int seriesCount, List<DisplayableSpectrum> spectra, JFreeChart chart) {
+        final Map<Band, Double> energies = pinToEnergies.computeIfAbsent(pin, p -> new HashMap<>());
+        SamplePosition position = null;
         List<XYSeries> pinSeries = new ArrayList<>();
         Color pinColor = PlacemarkUtils.getPlacemarkColor(pin, spectrumTopComponent.getCurrentView());
         int numberOfSpectra = spectra.size();
@@ -293,25 +309,17 @@ class ChartUpdater {
             }
             XYSeries series = new XYSeries(seriesKey);
             final Band[] spectralBands = spectrum.getSelectedBands();
-            Map<Band, Double> bandToEnergy;
-            if (pinToEnergies.containsKey(pin)) {
-                bandToEnergy = pinToEnergies.get(pin);
-            } else {
-                bandToEnergy = new HashMap<>();
-                pinToEnergies.put(pin, bandToEnergy);
-            }
-            for (Band spectralBand : spectralBands) {
-                double energy;
-                if (bandToEnergy.containsKey(spectralBand)) {
-                    energy = bandToEnergy.get(spectralBand);
-                } else {
-                    energy = readEnergy(pin, spectralBand);
-                    bandToEnergy.put(spectralBand, energy);
+            for (Band band : spectralBands) {
+                Double energy = energies.get(band);
+                if (energy == null) {
+                    if (position == null) {
+                        position = createPinPosition(pin);
+                    }
+                    // Pin values are exported and cached independently of the current zoom.
+                    energy = readEnergy(position, getCoverage(position, band.getProduct()), band, 0);
+                    energies.put(band, energy);
                 }
-                final float wavelength = spectralBand.getSpectralWavelength();
-                if (energy != spectralBand.getGeophysicalNoDataValue()) {
-                    series.add(wavelength, energy);
-                }
+                addEnergy(series, band, energy);
             }
             updateRenderer(seriesCount, pinColor, spectrum, chart);
             seriesCount++;
@@ -334,26 +342,12 @@ class ChartUpdater {
         renderer.setSeriesPaint(seriesIndex, seriesColor);
     }
 
-    private double readEnergy(Placemark pin, Band spectralBand) {
-        //todo [Multisize_products] use scenerastertransform here
-        final Object pinGeometry = pin.getFeature().getDefaultGeometry();
-        if (!(pinGeometry instanceof Point)) {
-            return spectralBand.getGeophysicalNoDataValue();
-        }
-        final Point2D.Double modelPoint = new Point2D.Double(((org.locationtech.jts.geom.Point) pinGeometry).getCoordinate().x,
-                ((Point) pinGeometry).getCoordinate().y);
-        final MultiLevelModel multiLevelModel = spectralBand.getMultiLevelModel();
-        int level = getLevel(multiLevelModel);
-        final AffineTransform m2iTransform = multiLevelModel.getModelToImageTransform(level);
-        final PixelPos pinLevelRasterPos = new PixelPos();
-        m2iTransform.transform(modelPoint, pinLevelRasterPos);
-        int pinLevelRasterX = (int) Math.floor(pinLevelRasterPos.getX());
-        int pinLevelRasterY = (int) Math.floor(pinLevelRasterPos.getY());
-        if (coordinatesAreInRasterBounds(spectralBand, pinLevelRasterX, pinLevelRasterY, level) &&
-                isPixelValid(spectralBand, pinLevelRasterX, pinLevelRasterY, level)) {
-            return ProductUtils.getGeophysicalSampleAsDouble(spectralBand, pinLevelRasterX, pinLevelRasterY, level);
-        }
-        return spectralBand.getGeophysicalNoDataValue();
+    private SamplePosition createPinPosition(Placemark pin) {
+        final Object geometry = pin.getFeature().getDefaultGeometry();
+        final Point2D modelPos = geometry instanceof Point point && !point.isEmpty()
+                ? new Point2D.Double(point.getX(), point.getY()) : null;
+        final GeoPos geoPos = pin.getGeoPos();
+        return new SamplePosition(modelPos, geoPos != null && geoPos.isValid() ? geoPos : getGeoPos(modelPos));
     }
 
     void removePinInformation(Placemark pin) {
@@ -372,9 +366,7 @@ class ChartUpdater {
     }
 
     void removeCursorSpectraFromDataset() {
-        modelP = null;
-        geoPos = null;
-        clearPositionCaches();
+        cursorPosition = null;
         showsValidCursorSpectra = false;
         if (dataset != null) {
             int numberOfSelectedSpectra = spectrumTopComponent.getSelectedSpectra().size();
