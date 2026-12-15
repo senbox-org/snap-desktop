@@ -1,0 +1,302 @@
+# SNAP Graph Builder review (snap-graph-builder)
+
+Adversarial production-readiness review of all code in `snap-desktop/snap-graph-builder`,
+2026-12-15, master @ 00ed98bb3. Six parallel reviewers (one per file batch), blockers
+re-verified by reading the cited code. Fixes on branch `graph-builder-fixes`.
+
+Baseline: 29 tests (BaseOperatorUITest 7, SourceUITest 3, StatusLabelTest 4, TargetUITest 2,
+BatchGraphDialogTest 3, TestGraphExecuter 7, TestGraphNode 3), mostly happy-path.
+
+Legend: **B** = blocker (broken / silently wrong), **M** = major (correctness/robustness risk).
+Status column filled in §6.
+
+## 1. Graph model and execution core (`rcp/dialogs/support`)
+
+| ID | Finding |
+|---|---|
+| GE-1 B | `initGraph` → `recreateGraphContext()` disposes the context of a running `executeGraph`; connect/Validate/double Run are not blocked while processing. |
+| GE-2 M | No dispose lifecycle: `clearGraph` does not dispose the context; `disposeGraphContext` NPEs when never initialised; callers skip dispose on failure. |
+| GE-3 M | Cancel is indistinguishable from success (`GraphProcessor` returns normally on cancel). |
+| GE-4 M | Exceptions rethrown as `new GraphException(e.getMessage())` lose cause; `loadGraph` message prints the stream object; nothing logged. |
+| GE-5 M | `initGraph` constructs `ProductSetUIHandler`/`SubGraphHandler` outside `try`; a failing handler leaves the graph mutated. |
+| GE-6 M | `setGraph` half-loads on failure (graph replaced, node list partially filled). |
+| GE-7 B | `writeGraph` opens the `FileWriter` (truncating the user's file) before `assignAllParameters` may throw; platform charset on read & write. |
+| GE-8 M | `moveWriterToLast` removes/re-adds the Write node via `GraphNodeList.remove`, severing every edge that uses Write as a source. |
+| GE-9 M | `getProductsToOpenInDAT` NPEs without `formatName`; fallback `new File(name+ext)` drops the directory. |
+| GE-10 M | `LoadGraphThread` builds Swing UI on a worker while the EDT blocks in `get()`. |
+| GE-11 m | Node-id uniqueness case-sensitive while `Graph` is case-insensitive; description not reset on clear/load. |
+| GN-1 B | Node whose operator SPI is missing: `initParameters` returns early, `updateParameters` then replaces config with an empty `<parameters/>` → all parameters wiped on save. |
+| GN-2 M | `$var` values and parameters unknown to the UI are dropped on every validate/save (config replaced by UI DOM). |
+| GN-3 M | `connectOperatorSource` reorders sources on reconnect and can generate duplicate `sourceProduct.N` names. |
+| GN-4 M | Malformed/missing `displayPosition` or missing `<parameters>` crashes the whole graph load; `ConversionException` cause dropped. |
+| GN-5 M | Array params without DomConverter stored as untyped `Object[]`. |
+| GL-1 B | No cycle detection: `isGraphComplete` accepts A↔B; cyclic graph runs as no-op or StackOverflowError. |
+| GL-2 M | `assignParameters` skips nodes without UI → their presentation (position) is lost. |
+| GL-3 M | Node updaters force `initParameters` on every init (identity comparison of fresh products) — see BO-6. |
+| SG-1 M | `new FileReader(graphFile)` never closed on every init. |
+| SG-2 M | Single-node subgraph / SubGraph node without sources permanently loses downstream edges. |
+| SG-3 M | Sub-graph entry/exit assumed from XML order; empty subgraph AIOOBE. |
+| PS-1 B | `restore()` matches by prefix `"inserted--"+id`, so `ProductSet-Reader` also captures `ProductSet-Reader(2)`'s inserted readers → graph rewired. |
+| PS-2 M | Constructor failure leaves graph half rewritten (see GE-5); file tokens not trimmed. |
+| GP-1 M | `GPFProcessor.setIO` replaces the whole Read config with only `<file>`; Write without `file`/`formatName` NPEs. |
+| GS-1 M | `GraphStruct` dead code with broken `equals`/no `hashCode`. |
+| GM-1 B | `GraphsMenu`: `name.substring(0, name.indexOf(".xml"))` on a file named `*.XML` throws → Graph Builder and Batch dialogs cannot be constructed. |
+| PN-1 M | `GraphPanel`: hotspot flags not reset on release → NPE on next press-drag. |
+| PN-2 M | Popup actions use hover-mutable `selectedNode` → wrong node deleted / NPE. |
+| PN-3 M | No cycle/reverse-edge check on connect. |
+| PN-4 M | `MenuThread` builds menus off the EDT; exceptions vanish. |
+| PN-5 m | Remove-source on dangling source NPE; help by node id; empty-graph hint not drawn. |
+
+## 2. Top-level dialogs and progress (`rcp/dialogs`, `rcp/progress`)
+
+| ID | Finding |
+|---|---|
+| GB-1 B | Cancelled run reported as success; partial output opened; DONE sent to wizard listeners. |
+| GB-2 M | `e.getCause().toString()` NPE in the catch → failure reported as success; `done()` never calls `get()`. |
+| GB-3 M | Errors only go to the status label (off EDT, no error colour, no dialog). |
+| GB-4 M | Nothing locked while processing (Run/Load/Clear/Save, graph edits); `isProcessing` not volatile, set inside worker. |
+| GB-5 M | Closing the dialog does not cancel the run or dispose the graph context. |
+| GB-6 M | Failed load leaves `initGraphEnabled=false` permanently → fake "Graph initialize OK", Run executes stale context. |
+| GB-7 m | Overwrite prompt X = overwrite; `totalPixels =` should be `+=`; help id `addLandCoverBand`. |
+| BD-1 B | `skipExistingTargetFiles=false; replaceWritersWithUniqueTargetProduct=true` hard-coded in `onApply`. |
+| BD-2 B | Product set panel built without target selector → `setTargetFolder` no-op; reload after a run makes every product write the graph's fixed file. |
+| BD-3 M | No target-name uniqueness/overwrite check across inputs. |
+| BD-4 M | Only `Exception` caught per product → OOM silently ends batch, reported as success. |
+| BD-5 M | Batch-level error overwritten by "Processing completed" in `finally`. |
+| BD-6 M | Context not disposed when a product fails or is skipped; `clearGraph` of old clones doesn't dispose. |
+| BD-7 M | Cancel treated as success; opens outputs of all executors (incl. stale, failed, unprocessed). |
+| BD-8 M | `initGraph()` called twice per product; return value ignored. |
+| BD-9 M | Status labels set from worker; file list re-read during run; table editable during run. |
+| MG-1 B | `MultiGraphDialog`: `Error` not caught → reported as success; cancel ignored between graphs. |
+| MG-2 M | Contexts leak on failure (no `finally`). |
+| IO-1 M | `IOPanel.releaseProducts` guard inverted → never releases, listener leak. |
+| PM-1 M | `LabelBarProgressMonitor.cancelRequested` not volatile; `beginTask` resets it (cancel lost); Swing touched off EDT; `setCanceled` hides the panel while work continues. |
+| PM-2 M | `StatusProgress.notifyMsg` mutates HashMap & Swing from arbitrary threads. |
+
+## 3. SingleOperatorDialog, file tables, utilities
+
+| ID | Finding |
+|---|---|
+| SO-1 M | Run re-entrant while writing (modeless progress); drifted copy of `ProductWriterSwingWorker` (no SNAP-4147 pin, no target-file fallback, silent write-only success). |
+| SO-2 M | Multi-source operator UIs only receive selector 0's product. |
+| SO-3 m | Target product name not sanitised; cancel shown as internal error. |
+| FT-1 B | `BaseFileModel.readProduct` opens a product per row on every refresh and never disposes it. |
+| FT-2 M | Table model mutated and events fired off the EDT. |
+| FT-3 M | `fireTableDataChanged` everywhere clears user selection. |
+| FT-4 M | No dedup in `addFile`. |
+| FT-5 M | Remove-all → `IndexOutOfBoundsException` (`getFileAt(0)`), sentinel row not restored. |
+| FT-6 M | Multi-row Move Down/Up no-op/reorders; `move()` bounds guard wrong. |
+| FT-7 M | Refresh/auto-populate limit counts the incoming batch, not the rows re-read. |
+| FT-8 M | OS drag-and-drop (`javaFileListFlavor`) rejected; text drops not trimmed/URI-decoded; self-drag duplicates rows. |
+| FT-9 M | Popup paste replaces the whole list; Ctrl+V no-op; drop/paste don't fire selection events. |
+| FT-10 M | Drop of in-memory product (null file location) NPE swallowed mid-drop. |
+| CL-1 M | `FileListSelection` advertises `stringFlavor` but returns null. |
+| CL-2 M | `ClipboardUtils.getClipboardFileList` only supports `javaFileListFlavor`. |
+
+## 4. Operator-UI framework and operator UIs (`gpf/ui`)
+
+| ID | Finding |
+|---|---|
+| BO-1 M | Defaults only applied when the parameter map is empty → missing params show blank/unchecked. |
+| BO-2 M | Structure arrays with `itemAlias` but no DomConverter (BandMaths `variables`) written empty. |
+| BO-3 M | `ConversionException` in `convertToDOM` printStackTrace'd, parameter silently omitted. |
+| BO-4 M | `$var` / unknown params lost (see GN-2). |
+| BO-5 M | `setParamsToConfiguration` writes `toString()` when no converter is registered (e.g. `java.awt.Rectangle[...]`). |
+| BO-6 M | `setSourceProducts` compares by identity → full `initParameters` on every init. |
+| RG-1 M | Unresolvable `operatorUIClass` silently becomes DefaultUI without log. |
+| RG-2 M | `DefaultUI.updateSourceBands` overwrites scalar `sourceBands` with the first band on every init. |
+| RG-3 M | `OperatorUIUtils.getNoDataValue` leaks a product; `updateParamList` can never clear a list. |
+| SU-1 B | `SourceUI.initParameters` restores only `file`/`formatName`; `useAdvancedOptions` written from panel visibility → saved subset lost. |
+| SU-2 B | Missing/unreadable input silently replaced by the product selected in SNAP. |
+| SU-3 M | `formatName` reset by `updateFormatNamesCombo` after init. |
+| SU-4 M | `File` compared with `!=` (reference). |
+| SU-5 M | Pixel clamp wrong (`w = w - x1`); tiny product → negative x. |
+| SU-6 M | NPE when no product selected (region/geometry paths). |
+| SU-7 M | Geo→pixel `+1` can exceed bounds; invalid PixelPos not checked. |
+| SU-8 M | `SourceProductSelector` listener never released. |
+| TU-1 M | `TargetUI` truncates target name at the first dot (`getFilenameWithoutAnyExtensions`). |
+| TU-2 M | `validateParameters` NPEs on null dir and writes preferences; no dir/name/format validation. |
+| BM-1 B | BandMaths graph without `noDataValue`: `String.valueOf(null)` → `"null"` → `NumberFormatException` on run/save. |
+| BM-2 M | Empty no-data → 0 (masks real zeros); should be null. |
+| BM-3 M | Target type forced to float32 on every init. |
+| BM-4 M | Only the first of several `targetBands` kept. |
+| BM-5 M | Validation gaps (no sources, band name, type). |
+| PR-1 M | `ProductSetReaderOpUI` cannot clear the file list. |
+| SS-1 B | `SubsetUI` never removes stale `vectorFile` → overrides chosen region. |
+| SS-2 M | `updateROIx/y` clamp compares offset to subset width (`x > w-2`), can go negative. |
+| SS-3 M | Unhandled `NumberFormatException` on text fields. |
+| SS-4 M | 1×1 region written without source; width not refreshed on first connect; `Integer.valueOf("")`. |
+| SS-5 M | Geo region: empty/zero-area selection accepted; polygons reduced to boxes; <3 coords AIOOBE. |
+| RP-1 B | `ReprojectionUI`: `EPSG:`/`AUTO:` codes fail `parseWKT` (swallowed) → WGS84 written. |
+| RP-2 M | `paramMap.clear()` wipes `wktFile`, `tileSize*`, `orthorectify`, `elevationModelName`; `addDeltaBands` not restored. |
+| RP-3 M | `noDataValue` always written (NaN) → operator's null case unreachable; unparsable text throws. |
+| RS-1 B | `ResamplingUI.reactToSourceProductChange`: `product.getAutoGrouping().contains` NPE. |
+| RS-2 M | Null `resampleOnPyramidLevels` unboxing NPE on load. |
+| RS-3 M | `resamplingPreset` and `bandResamplings` lost on load/save. |
+| RS-4 M | Target resolution can be 0 (degree CRS truncation) → division by zero. |
+| RS-5 M | Preset import/save before a source is connected NPE. |
+| QZ-1 M | `QuantizationUI` writes partial / stale interval maps. |
+| WM-1 M | `NestWorldMapPaneDataModel.getSelectionBox` exposes live GeoPos that are normalised in place on each paint. |
+| WM-2 M | Product boundaries recomputed on every repaint; `updateUI()` per drag event. |
+
+## 5. Actions, wizards, config (`rcp/actions`, `rcp/wizards`)
+
+| ID | Finding |
+|---|---|
+| AC-1 M | `GraphAction`: missing `graphFile` NPE after the dialog is shown; no fallback to the bundled graph. |
+| WZ-1 M | Wizard has no cancel/cleanup; closing leaves processing running. |
+| WZ-2 M | Finish can be pressed twice. |
+| WZ-3 M | `next()` with null next panel NPE + corrupt state. |
+| WZ-4 M | Initial button state wrong (`enableButtons()` not called in `init`). |
+| WZ-5 M | `AbstractInputPanel` never releases its `SourceProductSelector`. |
+| WZ-6 M | `AbstractMapPanel` opens all products on the EDT, never disposes. |
+| CF-1 m | Manifest `Java > 11` vs Java 21; orphan help pages; three TOPS graph actions without helpId (microwave-toolbox). |
+
+## 6. Fix status (2026-12-15, branch `graph-builder-fixes`)
+
+All blockers fixed. Majors fixed except those listed under "Deferred" in §7c. Regression tests: 66 tests in
+the module (was 29), all passing; new suites `GraphCoreRegressionTest` (16), `OperatorUiRegressionTest` (10),
+`FileModelRegressionTest` (7), `ProductSetPanelMoveTest` (3), `BatchGraphDialogTest` (+1). Downstream:
+all 13 microwave-toolbox, 8 optical-toolbox and 8 snap-desktop modules that use the graph builder compile
+(`test-compile`); microwave UI test suites (insar-ui, sar-processing-ui, utilities-ui, sentinel1-ui,
+calibration-ui, polarimetric-tools-ui) pass, except `TestCreateStackOpUIGeocodedDefaults`, which fails with
+`NoClassDefFoundError: SARGeometryValidator` from a stale local `sar-commons` install (unrelated).
+
+| Area | IDs | Status | Test |
+|---|---|---|---|
+| Executer lifecycle | GE-1, GE-2, GE-3, GE-4, GE-5 | fixed | `testLifecycleWithoutContext`, `testGraphSnapshotRestore` |
+| Load / save | GE-6, GE-7, GE-10, GE-11 | fixed | `testFailedLoadKeepsGraph`, `testWriteGraphFailureKeepsExistingFile`, `testWriteAndLoadRoundTripUtf8`, `testIdsUniqueIgnoringCase` |
+| Writer handling | GE-8, GE-9 | fixed | `testMoveWriterKeepsEdges`, `testProductsToOpen` |
+| Node parameters | GN-1 … GN-5 | fixed | `testUnknownOperatorKeepsParameters`, `testTemplateAndUnknownParametersKept`, `testConnectKeepsOrderAndUniqueNames`, `testRobustNodeLoading`, `testTypedArrays` |
+| Node list | GL-1, GL-2 | fixed | `testCyclesRejected`, `testPositionOfNodeWithoutUiSaved` |
+| Node list | GL-3 | see BO-6 | – |
+| Sub-graph / product set | SG-1 … SG-3, PS-1, PS-2 | fixed | `testProductSetRestoreDoesNotMixReaders`, `testGraphSnapshotRestore` |
+| GPFProcessor, GraphStruct | GP-1, GS-1 | fixed / deleted | – |
+| GraphsMenu | GM-1 | fixed | `testGraphsMenu` |
+| GraphPanel | PN-1 … PN-5 | fixed | not unit-tested (mouse handling) |
+| Graph Builder dialog | GB-1 … GB-7 | fixed | not unit-tested (dialog) |
+| Batch dialog | BD-1 … BD-9 | fixed | `testFindCollision`, `testEnsureWriteNodeTargetReset` |
+| Multi-graph dialog, IOPanel | MG-1, MG-2, IO-1 | fixed | – |
+| Progress | PM-1, PM-2 | fixed | `testProgressMonitorCancel` |
+| Single-operator dialog | SO-1, SO-2, SO-3 | fixed | `testValidFileName` |
+| File table | FT-1 … FT-10 | fixed | `testAddRemoveDedup`, `testEventsOnEdtAndRowLevel`, `testMoveBounds`, `testRefreshUnreadable`, `ProductSetPanelMoveTest` |
+| Clipboard | CL-1, CL-2 | fixed | `testParseFileList` |
+| Operator UI base | BO-1 … BO-5 | fixed | `testDefaultsForMissingParameters`, `testStructureArrayWritten` |
+| Operator UI base | BO-6 | not changed, see §7c | – |
+| Registry / DefaultUI / utils | RG-1, RG-2, RG-3 | fixed | `testUpdateParamList` |
+| SourceUI | SU-1 … SU-8 | fixed | `testSourceUiClampRegion` |
+| TargetUI | TU-1, TU-2 | fixed | `testTargetProductName` |
+| BandMaths | BM-1 … BM-5 | fixed | `testBandMathsNoData`, `testTypedArrays` |
+| ProductSet reader UI | PR-1 | fixed | – |
+| Subset | SS-1 … SS-5 | fixed | `testSubsetClampInterval` |
+| Reprojection | RP-1 … RP-3 | fixed (AUTO zone: §7c) | `testReprojectionParsing` |
+| Resampling | RS-1 … RS-5 | fixed | – |
+| Quantization | QZ-1 | fixed | – |
+| World map | WM-1, WM-2 | fixed | `testSelectionBoxCopies` |
+| Actions | AC-1 | fixed | – |
+| Wizards | WZ-1 … WZ-6 | fixed in the framework; panels: §7c | – |
+| Config | CF-1 | not changed, see §7c | – |
+
+## 7. Implementation notes
+
+### 7a. Design decisions (2026-12-15)
+
+- **Graph executer state.** `GraphExecuter` has an `executing` flag set by `executeGraph`; while it is set,
+  `initGraph` throws and `addOperator`/`removeOperator`/`clearGraph`/`loadGraph`/`disposeGraphContext` throw
+  `IllegalStateException`. `executeGraph` now returns `ExecutionStatus` (COMPLETED/CANCELLED) and throws
+  `GraphException` when no context exists. `disposeGraphContext` is idempotent; `clearGraph`, a failed or
+  incomplete `initGraph` and a new load dispose the context. Dialogs dispose per run/product in `finally`.
+- **Temporary graph rewrites.** Product-set expansion and sub-graph inlining are undone by a `GraphSnapshot`
+  (node order + every node's sources) in `finally`, instead of the handlers' own `restore()` logic, so the
+  graph is restored exactly even when a handler or `GraphContext.init` fails. `ProductSetUIHandler.restore()`
+  is kept (prefix bug fixed) but no longer used by `initGraph`.
+- **Parameter merge (GN-1/GN-2).** `GraphNode.updateParameters` keeps the UI authoritative for every parameter
+  the operator declares, and carries over unchanged: parameters unknown to the installed operator, `$variable`
+  values and `refid` elements. Nodes of operators that are not installed, and UIs whose tab was never created
+  (`getParameters() == null`), keep their configuration as loaded.
+- **Sources.** `connectOperatorSource` is idempotent, ids compare case-insensitively (as `Graph` does) and names
+  are unique (`sourceProduct`, `sourceProduct.1`, …). Product-set readers and sub-graph exits are inserted at
+  the position of the replaced source, so reference/secondary order is kept.
+- **Cycles** are rejected at connect time (`GraphNodeList.wouldCreateCycle`, beep) and in `initGraph`
+  (`findCycle`, message lists the cycle); `isGraphComplete` is false for cyclic graphs; auto-connect skips
+  connections that would close a cycle.
+- **Saving** writes UTF-8 to a temp file in the target directory and moves it into place (atomic where the file
+  system supports it). Loading reads UTF-8 (graph files are written without encoding declaration).
+- **Loading** is synchronous on the calling thread (the dialogs call it on the EDT), replacing the SwingWorker
+  that built UIs off the EDT while the EDT blocked in `get()`. The `wait` argument is ignored. All nodes and
+  UIs are built before the current graph is replaced.
+- **Batch output naming (BD-1/BD-2).** Since SNAP-1283 the batch I/O panel has no target folder; the target of
+  each product comes from the Write tab (TargetUI named from the source product). The hard-coded
+  `replaceWritersWithUniqueTargetProduct = true` that removed the Write UI on a reload after a run is gone: the
+  Write UI is only removed when the panel defines a target folder (subclasses). "Skip existing target files" is
+  a real checkbox again. Two inputs writing the same target are reported as an error for the second input
+  instead of silently overwriting (`findCollision`). The file list is snapshot when Run is pressed; the panel
+  and Run/Load are disabled during processing; clones are only rebuilt when the file list changes.
+- **Cancel** is detected via `ExecutionStatus` (the engine's `GraphProcessor` still returns normally on cancel;
+  not changed in snap-engine). Cancelled runs are reported as cancelled, nothing is opened and wizard listeners
+  get `MSG.UPDATE` instead of `DONE`; failures also send `MSG.UPDATE`. `LabelBarProgressMonitor.beginTask` no
+  longer clears the cancel flag (nested `beginTask` lost it); callers call the new `reset()` before a run.
+- **SingleOperatorDialog** now uses the base `SingleTargetProductDialog` writer (blocking progress dialog,
+  SNAP-4147 product pinning, target-file fallback, success dialogs) instead of its drifted copy; the operator
+  UI is validated before. All source selectors feed the operator UI; product names are sanitised
+  (`OperatorUIUtils.toValidFileName`: only `\ / : * ? " < > |` and control characters are replaced).
+- **File table.** The model is changed on the EDT only (calls from other threads run there), fires row-level
+  events (selection kept), ignores duplicates, restores the blank drop row after removing all rows and never
+  lists it. Details are read by a 2-thread daemon pool, only for rows not read yet (Refresh re-reads all);
+  products opened for that are disposed. OS file drops (`javaFileListFlavor`), text drops/pastes with paths or
+  `file:` URIs (CRLF, trimmed, URI-decoded) are supported; dropping rows on their own table is refused; paste
+  appends; Ctrl+V pastes; drops and pastes fire the panel's selection event. Multi-row moves keep order and
+  selection.
+- **New API (compatible):** `OperatorUI.dispose()` (default no-op; SourceUI releases its product selector),
+  `WizardPanel.dispose()`, `WizardDialog.setProcessing()`, `FileTableModel.addFiles/refreshAll/getUnreadCount`
+  (defaults), `FileTable.addFilesAddedListener`, `ProductSetPanel.setEditable`,
+  `BaseOperatorUI.applyDefaultsForMissingParameters()` (used by DefaultUI only),
+  `GraphExecuter.isExecuting/messageOf`. `GraphBuilderDialog.loadGraph(InputStream, File)` now returns
+  boolean.
+- **SourceUI** restores all Read parameters (advanced options, bands, masks, pixel/geometry/polygon region,
+  copyMetadata, format). A missing or unreadable input file is kept and reported by `validateParameters`
+  instead of being replaced by the product selected in SNAP; selecting a product replaces it.
+- **ReprojectionUI** keeps `EPSG:`/`AUTO:` codes, WKT the form cannot show, and `wktFile` unchanged until the
+  user selects a CRS; only its own parameters are rewritten (tile size, orthorectify, … are kept); an empty
+  no-data field means "source band no-data" (field default changed from `NaN` to empty).
+- **ResamplingUI** keeps `resamplingPreset` and a loaded `bandResamplings` string (written back unchanged until
+  the advanced per-band definition is used; it is not loaded into the per-band table).
+- **SubsetUI** writes a loaded or typed geographic polygon unchanged while the world-map selection is still its
+  bounding box; an empty/zero-area geographic selection is a validation error; `vectorFile` is removed when
+  another region type is used; no 1×1 region is written without a source product.
+- **BandMathsOpUI** no longer forces float32; empty no-data means none; further target bands of a graph are
+  kept; band name, type, no-data and empty expression are validated.
+
+### 7b. Additional fixes found while fixing
+
+- `GraphNode.updateParameters` on a UI whose tab was never created wrote an empty configuration (found by
+  `GraphCoreRegressionTest.testWriteAndLoadRoundTripUtf8` failing with an NPE in `BandMathsOpUI`).
+- `applyDefaultsForMissingParameters` must test the map, not the property value: map-backed primitive
+  properties read `0` for missing entries (found by `testDefaultsForMissingParameters`).
+- `SourceUI.initParameters` is re-entered through `setSourceProducts`; `isInitialized` is now set first, and the
+  selection listener does not write parameters while the UI is being restored from them.
+- `ResamplingUI.updateTargetResolutionTargetWidthAndHeight` divided by a zero resolution.
+- `NestWorldMapPane` drew boundary paths by transforming them in place (double transform of shared paths);
+  paths are now transformed copies, which also allows caching them per product.
+
+### 7c. Not changed / deferred
+
+- **BO-6/GL-3** (`setSourceProducts` compares products by identity, so `initParameters` runs on every graph
+  initialisation): not changed. Skipping it for "equal" products would leave the ~90 operator UIs in the
+  toolboxes holding references to products of a disposed graph context. The visible symptoms (DefaultUI band
+  reset, BandMaths float32 reset) are fixed individually.
+- **Graph initialisation on the EDT** (Validate/connect in the Graph Builder): not moved off the EDT; operator
+  UIs are updated from the node updaters during `GraphContext.init` and assume the EDT. Needs a separate design.
+- **ReprojectionUI**: an AUTO/UTM CRS *selected in the UI* is still resolved to the zone of the first product
+  (a loaded `AUTO:` code is kept); collocation CRS is not offered (commented out upstream).
+- **Wizards**: the framework now disposes panels on close/replacement, but the microwave-toolbox panels that
+  embed Graph Builder / Batch dialogs must override `WizardPanel.dispose()` to cancel and close them
+  (follow-up in microwave-toolbox). `VirtualStackCoregistrationDialog.assignParameters` uses
+  `productSetPanel.getTargetFolder()`, which is null for the batch panel (relative target path) — microwave
+  follow-up.
+- **CF-1**: `OpenIDE-Module-Java-Dependencies: Java > 11` is used by all 22 snap-desktop modules; not changed
+  in one module. Orphan help pages and the three TOPS graph actions without `helpId` (microwave-toolbox) not
+  changed.
+- Minors not addressed: PromptDialog/CheckListDialog null defaults, TargetFolderSelector listener stacking,
+  ActionFileSystem duplicate operator names, RasterToVectorUI band case matching, product opening on the EDT in
+  `SourceUI.setSelectedAsInitialProduct`.
