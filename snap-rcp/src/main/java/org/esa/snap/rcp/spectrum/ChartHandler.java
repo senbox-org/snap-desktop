@@ -97,6 +97,10 @@ class ChartHandler {
         chart.addLegend(legend);
     }
 
+    void clearPositionCaches() {
+        chartUpdater.clearPositionCaches();
+    }
+
     void setPosition(int pixelX, int pixelY, int level, boolean pixelPosInRasterBounds) {
         chartUpdater.setPosition(pixelX, pixelY, level, pixelPosInRasterBounds);
     }
