@@ -1,5 +1,6 @@
 package org.esa.snap.graphbuilder.gpf.ui;
 
+import org.esa.snap.core.util.SystemUtils;
 import com.bc.ceres.binding.PropertyContainer;
 import com.bc.ceres.binding.PropertySet;
 import com.bc.ceres.swing.TableLayout;
@@ -39,7 +40,16 @@ public class ReprojectionUI extends BaseOperatorUI {
     private JScrollPane scrollPane;
 
     private boolean orthoMode = false;
-    private AppContext appContext = SnapApp.getDefault().getAppContext();
+    private AppContext appContext = null;
+    // CRS of the graph the UI cannot represent exactly (EPSG/AUTO codes, unparsable WKT) or a wktFile: written back
+    // unchanged until the user selects another CRS
+    private String preservedCrs = null;
+    private Object preservedWktFile = null;
+    private boolean initializing = false;
+
+    private static final String[] MANAGED_PARAMETERS = {"resamplingName", "resampling", "includeTiePointGrids",
+            "addDeltaBands", "noDataValue", "crs", "wktFile", "referencePixelX", "referencePixelY", "easting",
+            "northing", "orientation", "pixelSizeX", "pixelSizeY", "width", "height"};
 
     private DemSelector demSelector;
     private CrsSelectionPanel crsSelectionPanel;
@@ -60,7 +70,8 @@ public class ReprojectionUI extends BaseOperatorUI {
     //Components of output setting panel
     final JCheckBox preserveResolutionCheckBox = new JCheckBox("Preserve resolution",true);
     JCheckBox includeTPcheck = new JCheckBox("Reproject tie-point grids", true);
-    final JTextField noDataField = new JTextField(Double.toString(Double.NaN));
+    // empty: the no-data value of each source band is used
+    final JTextField noDataField = new JTextField("");
     JCheckBox addDeltaBandsChecker = new JCheckBox("Add delta lat/lon bands");
     JComboBox<String> resampleComboBox = new JComboBox<>(RESAMPLING_IDENTIFIER);
 
@@ -70,8 +81,21 @@ public class ReprojectionUI extends BaseOperatorUI {
     public JComponent CreateOpTab(String operatorName, Map<String, Object> parameterMap, AppContext appContext) {
 
 
+        this.appContext = appContext != null ? appContext : SnapApp.getDefault().getAppContext();
         initializeOperatorUI(operatorName, parameterMap);
-        final JComponent panel = createPanel();
+        initializing = true;
+        final JComponent panel;
+        try {
+            panel = createPanel();
+            final Object crsValue = paramMap.get("crs");
+            if (crsValue != null) {
+                preservedCrs = crsValue.toString();     // until the UI shows an equivalent CRS or the user changes it
+            } else if (paramMap.get("wktFile") != null) {
+                preservedWktFile = paramMap.get("wktFile");
+            }
+        } finally {
+            initializing = false;
+        }
 
         initParameters();
 
@@ -90,8 +114,9 @@ public class ReprojectionUI extends BaseOperatorUI {
                 addDeltaBandsChecker.setEnabled(false);
             }
 
-            Object crsAsWKT = paramMap.get("crs");
-            if (crsAsWKT instanceof String) {
+            Object crsAsWKT = preservedCrs != null ? preservedCrs : paramMap.get("crs");
+            if (crsAsWKT instanceof String && isWkt((String) crsAsWKT)) {
+                initializing = true;
                 try {
                     CoordinateReferenceSystem crs;
                     crs = CRS.parseWKT((String) crsAsWKT);
@@ -100,6 +125,7 @@ public class ReprojectionUI extends BaseOperatorUI {
                     if (crsCode != null && predefinedCrsUI.selectCrsInfoByCrsName(crsCode.toString())) {
                         predefinedCrsUI.getRadioButton().setSelected(true);
                         crsSelectionPanel.prepareShow();
+                        preservedCrs = null;
                     }else{
                         if (crs instanceof ProjectedCRS projectedCRS) {
                             final Projection conversionFromBase = projectedCRS.getConversionFromBase();
@@ -110,16 +136,26 @@ public class ReprojectionUI extends BaseOperatorUI {
                             customCrsUI.setCustom(geodeticDatum, operationMethod, parameterValues);
                             customCrsUI.getRadioButton().setSelected(true);
                             crsSelectionPanel.prepareShow();
+                            preservedCrs = null;
                         }
                     }
-                } catch (FactoryException ignored) {
+                } catch (FactoryException e) {
+                    SystemUtils.LOG.warning("ReprojectionUI: CRS of the graph cannot be shown, it is kept unchanged: " + e.getMessage());
+                } finally {
+                    initializing = false;
                 }
             }
+            // EPSG/AUTO codes and CRS the form cannot show stay in preservedCrs and are written back unchanged
         }
 
-        Double dblNoData = (Double) paramMap.get("noDataValue");
-        if (dblNoData != null) {
-            noDataField.setText(String.valueOf(dblNoData));
+        final Object addDelta = paramMap.get("addDeltaBands");
+        if (addDelta != null) {
+            addDeltaBandsChecker.setSelected(Boolean.parseBoolean(String.valueOf(addDelta)));
+        }
+
+        final Object noData = paramMap.get("noDataValue");
+        if (noData != null) {
+            noDataField.setText(String.valueOf(noData));
         }
         if (paramMap.get("resamplingName") != null) {
             resampleComboBox.setSelectedItem((String)paramMap.get("resamplingName"));
@@ -140,25 +176,66 @@ public class ReprojectionUI extends BaseOperatorUI {
 
     @Override
     public UIValidation validateParameters() {
+        final String noData = noDataField.getText();
+        if (noData != null && !noData.trim().isEmpty() && parseNoData(noData) == null) {
+            return new UIValidation(UIValidation.State.ERROR, "Invalid no-data value '" + noData + "'");
+        }
         return new UIValidation(UIValidation.State.OK, "");
+    }
+
+    static boolean isWkt(final String crs) {
+        return crs.indexOf('[') > 0;
+    }
+
+    /**
+     * @return the value, null for an empty or invalid text (a decimal comma is accepted)
+     */
+    static Double parseNoData(final String text) {
+        if (text == null || text.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return Double.parseDouble(text.trim().replace(',', '.'));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     @Override
     public void updateParameters() {
 
+        if (paramMap == null || resampleComboBox == null) {
+            return;
+        }
         Object oldCrsValue = paramMap.get("crs");
         PropertySet outputGeometryParams = null;
-        if (paramMap != null && paramMap.containsKey("referencePixelX")) {
-            outputGeometryParams = PropertyContainer.createMapBacked(new HashMap<>(paramMap));
+        if (paramMap.containsKey("referencePixelX")) {
+            final Map<String, Object> copy = new HashMap<>();
+            for (Map.Entry<String, Object> e : paramMap.entrySet()) {
+                if (e.getValue() != null) {
+                    copy.put(e.getKey(), e.getValue());
+                }
+            }
+            outputGeometryParams = PropertyContainer.createMapBacked(copy);
         }
-        paramMap.clear();
+        // only the parameters of this UI are rewritten; others (tile size, ...) are kept
+        for (String key : MANAGED_PARAMETERS) {
+            paramMap.remove(key);
+        }
         paramMap.put("resamplingName", resampleComboBox.getSelectedItem().toString());
         paramMap.put("includeTiePointGrids", includeTPcheck.isSelected());
         paramMap.put("addDeltaBands", addDeltaBandsChecker.isSelected());
-        paramMap.put("noDataValue", Double.parseDouble(noDataField.getText()));
+        final Double noData = parseNoData(noDataField.getText());
+        if (noData != null) {
+            paramMap.put("noDataValue", noData);
+        }
        // if (!collocationCrsUI.getRadioButton().isSelected()) {
             CoordinateReferenceSystem selectedCrs = getSelectedCrs();
-            if (selectedCrs != null) {
+            if (preservedWktFile != null) {
+                paramMap.put("wktFile", preservedWktFile);
+            } else if (preservedCrs != null) {
+                paramMap.put("crs", preservedCrs);
+            } else if (selectedCrs != null) {
                 paramMap.put("crs", selectedCrs.toWKT());
             } else if (oldCrsValue != null) {
                 paramMap.put("crs", oldCrsValue);
@@ -246,7 +323,14 @@ public class ReprojectionUI extends BaseOperatorUI {
         parameterPanel.add(infoForm.createUI());
 
         //add change listener
-        crsSelectionPanel.addPropertyChangeListener("crs", evt -> updateCRS());
+        crsSelectionPanel.addPropertyChangeListener("crs", evt -> {
+            if (!initializing) {
+                // the user selected a CRS: it replaces the one of the graph
+                preservedCrs = null;
+                preservedWktFile = null;
+            }
+            updateCRS();
+        });
         updateCRS();
         return parameterPanel;
     }

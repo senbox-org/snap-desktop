@@ -31,6 +31,7 @@ import org.esa.snap.graphbuilder.rcp.utils.DialogUtils;
 import org.esa.snap.rcp.SnapApp;
 import org.esa.snap.rcp.actions.file.OpenProductAction;
 import org.esa.snap.rcp.actions.file.SaveProductAsAction;
+import org.esa.snap.rcp.util.Dialogs;
 import org.esa.snap.rcp.util.ProgressHandleMonitor;
 import org.esa.snap.tango.TangoIcons;
 import org.esa.snap.ui.AppContext;
@@ -63,7 +64,6 @@ import java.util.List;
 public class ProductSetPanel extends JPanel implements TableModelListener {
 
     private final FileTable productSetTable;
-    private final List<Product> openProducts;
     private final TargetFolderSelector targetProductSelector;
     private final SelectionChangeSupport selectionChangeSupport;
     private String targetProductNameSuffix = "";
@@ -88,7 +88,7 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
     private static final ImageIcon clearIcon = TangoIcons.actions_edit_clear(TangoIcons.Res.R22);
 
     // Number of products to populate the table details with. More than this may slow down the user's experience
-    private static final int AUTO_POPULATE_DETAILS_LIMIT = 100;
+    private static final int AUTO_POPULATE_DETAILS_LIMIT = FileTable.AUTO_POPULATE_DETAILS_LIMIT;
 
     public ProductSetPanel(final AppContext theAppContext, final String title) {
         this(theAppContext, title, new FileTable(), false, false);
@@ -124,9 +124,10 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
             targetProductSelector = null;
         }
         fileTable.getModel().addTableModelListener(this);
+        // files dropped or pasted on the table are announced like files added with the buttons
+        fileTable.addFilesAddedListener(files -> fireSelectionChanged(fileTable.getModel(), files[0]));
 
         selectionChangeSupport = new SelectionChangeSupport();
-        openProducts = new ArrayList<>();
 
         updateComponents();
     }
@@ -170,7 +171,7 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
         if (moveBottomButton != null)
             moveBottomButton.setEnabled(rowCount > 1);
         if (refreshButton != null)
-            refreshButton.setEnabled(rowCount > 1);
+            refreshButton.setEnabled(rowCount > 0);
         if (clearButton != null)
             clearButton.setEnabled(enableButtons);
 
@@ -215,28 +216,17 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
         removeButton.addActionListener(new ActionListener() {
 
             public void actionPerformed(final ActionEvent e) {
-                final int rowCount = getFileCount();
-                if (rowCount == 1) {
-                    tableModel.clear();
-                    selectionChangeSupport.fireSelectionChange(new SelectionChangeEvent(this, new DefaultSelectionContext(), new DefaultSelection()));
+                final File[] filesToRemove = tableModel.getFilesAt(table.getSelectedRows());
+                if (filesToRemove.length == 0) {
                     return;
                 }
-                final int[] selRows = table.getSelectedRows();
-                final java.util.List<File> filesToRemove = new ArrayList<>(selRows.length);
-                for (int row : selRows) {
-                    filesToRemove.add(tableModel.getFileAt(row));
-                }
-
-                boolean hasRemoved = false;
                 for (File file : filesToRemove) {
-                    int index = tableModel.getIndexOf(file);
-                    tableModel.removeFile(index);
-                    hasRemoved = true;
+                    final int index = tableModel.getIndexOf(file);
+                    if (index >= 0) {
+                        tableModel.removeFile(index);
+                    }
                 }
-                if (hasRemoved) {
-                    tableModel.getFileAt(0);
-                    fireSelectionChanged(tableModel, null);
-                }
+                fireSelectionChanged(tableModel, null);
             }
         });
 
@@ -256,7 +246,7 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
         refreshButton.addActionListener(new ActionListener() {
 
             public void actionPerformed(final ActionEvent e) {
-                tableModel.refresh();
+                tableModel.refreshAll();
             }
         });
 
@@ -265,6 +255,7 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
 
             public void actionPerformed(final ActionEvent e) {
                 tableModel.clear();
+                fireSelectionChanged(tableModel, null);
             }
         });
 
@@ -282,40 +273,62 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
         return panel;
     }
 
+    /**
+     * Checks the files off the EDT (product format detection can be slow), then adds the valid ones on the EDT.
+     */
     private void addProducts(final FileTableModel tableModel, final File[] files) {
         final ProgressHandleMonitor pm = ProgressHandleMonitor.create("Populating table");
+        final List<File> validFiles = new ArrayList<>();
+        final List<File> invalidFiles = new ArrayList<>();
         Runnable operation = () -> {
-            pm.beginTask("Populating table...", files.length);
-            File firstProductFile = null;
+            pm.beginTask("Checking products...", files.length);
             for (File file : files) {
+                if (pm.isCanceled()) {
+                    break;
+                }
                 if (ProductFunctions.isValidProduct(file)) {
-                    tableModel.addFile(file);
-                    firstProductFile = file;
+                    validFiles.add(file);
+                } else {
+                    invalidFiles.add(file);
                 }
                 pm.worked(1);
-            }
-            if(files.length < AUTO_POPULATE_DETAILS_LIMIT) {
-                tableModel.refresh();
-            }
-            if (firstProductFile != null) {
-                fireSelectionChanged(tableModel, firstProductFile);
             }
             pm.done();
         };
 
         ProgressUtils.runOffEventThreadWithProgressDialog(operation, "Adding Products", pm.getProgressHandle(), true, 50, 1000);
+        addFilesToTable(tableModel, validFiles);
+        if (!invalidFiles.isEmpty()) {
+            final StringBuilder msg = new StringBuilder("The following files are not readable products and were not added:\n");
+            for (int i = 0; i < invalidFiles.size() && i < 20; i++) {
+                msg.append(invalidFiles.get(i).getName()).append('\n');
+            }
+            if (invalidFiles.size() > 20) {
+                msg.append("... and ").append(invalidFiles.size() - 20).append(" more");
+            }
+            Dialogs.showWarning(msg.toString());
+        }
+    }
+
+    private void addFilesToTable(final FileTableModel tableModel, final List<File> files) {
+        if (files.isEmpty()) {
+            return;
+        }
+        tableModel.addFiles(files);
+        if (tableModel.getUnreadCount() <= AUTO_POPULATE_DETAILS_LIMIT) {
+            tableModel.refresh();
+        }
+        fireSelectionChanged(tableModel, files.get(0));
     }
 
     private void fireSelectionChanged(FileTableModel tableModel, File productFile) {
-        // @todo 1 CHECK call for graph validation - new SelectionChangeEvent()
-
         DefaultSelection selection;
         if (productFile != null) {
             selection = new DefaultSelection(productFile);
         } else {
-            final File selectedFile = tableModel.getFileAt(0);
-            if (selectedFile != null) {
-                selection = new DefaultSelection(selectedFile);
+            final File[] files = tableModel.getFileList();
+            if (files.length > 0) {
+                selection = new DefaultSelection(files[0]);
             } else {
                 selection = new DefaultSelection();
             }
@@ -324,30 +337,33 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
     }
 
     private void addAllOpenProducts(final FileTableModel tableModel) {
-        final ProgressHandleMonitor pm = ProgressHandleMonitor.create("Populating table");
-        Runnable operation = () -> {
-            final Product[] products = SnapApp.getDefault().getProductManager().getProducts();
-            pm.beginTask("Populating table...", products.length);
+        final List<File> files = new ArrayList<>();
+        for (Product prod : SnapApp.getDefault().getProductManager().getProducts()) {
+            final File file = prod.getFileLocation();
+            if (file != null && file.exists()) {
+                files.add(file);
+            }
+        }
+        if (files.isEmpty()) {
+            Dialogs.showWarning("None of the opened products is saved in a file.");
+            return;
+        }
+        addFilesToTable(tableModel, files);
+    }
 
-            File firstProductFile = null;
-            for (Product prod : products) {
-                final File file = prod.getFileLocation();
-                if (file != null && file.exists()) {
-                    tableModel.addFile(file);
-                    firstProductFile = file;
-                }
-                pm.worked(1);
+    /**
+     * Enables or disables all editing of the list (e.g. while it is being processed).
+     */
+    public void setEditable(final boolean editable) {
+        productSetTable.setEnabled(editable);
+        if (buttonPanel != null) {
+            for (Component c : buttonPanel.getComponents()) {
+                c.setEnabled(editable);
             }
-            if(products.length < AUTO_POPULATE_DETAILS_LIMIT) {
-                tableModel.refresh();
+            if (editable) {
+                updateComponents();
             }
-            if (firstProductFile != null) {
-                fireSelectionChanged(tableModel, firstProductFile);
-            }
-            pm.done();
-        };
-
-        ProgressUtils.runOffEventThreadWithProgressDialog(operation, "Adding Products", pm.getProgressHandle(), true, 50, 1000);
+        }
     }
 
     /**
@@ -437,14 +453,17 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
     }
 
     public void setProductFileList(final File[] productFileList) {
+        if (productFileList == null) {
+            return;
+        }
         productSetTable.setFiles(productFileList);
 
-        if(productFileList.length < AUTO_POPULATE_DETAILS_LIMIT) {
+        if (productSetTable.getModel().getUnreadCount() <= AUTO_POPULATE_DETAILS_LIMIT) {
             productSetTable.getModel().refresh();
         }
     }
 
-    private enum MOVE { UP, DOWN, TOP, BOTTOM }
+    enum MOVE { UP, DOWN, TOP, BOTTOM }
 
     private static class MoveButtonActionListener implements ActionListener {
 
@@ -460,23 +479,60 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
 
         public void actionPerformed(final ActionEvent e) {
             final int[] selRows = table.getSelectedRows();
-            final java.util.List<File> filesToMove = new ArrayList<>(selRows.length);
-            for (int row : selRows) {
-                filesToMove.add(tableModel.getFileAt(row));
+            final int rowCount = tableModel.getRowCount();
+            final int[] newRows = computeMove(selRows, rowCount, movement);
+            if (newRows == null) {
+                return;
             }
-            int pos = 0;
-            for (File file : filesToMove) {
-                int index = tableModel.getIndexOf(file);
-                if (index > 0 && movement.equals(MOVE.TOP)) {
-                    tableModel.move(index, pos++);
-                } else if (index > 0 && movement.equals(MOVE.UP)) {
-                    tableModel.move(index, index - 1);
-                } else if (index < tableModel.getRowCount() && movement.equals(MOVE.DOWN)) {
-                    tableModel.move(index, index + 1);
-                } else if (index < tableModel.getRowCount() && movement.equals(MOVE.BOTTOM)) {
-                    tableModel.move(index, tableModel.getRowCount()-1);
-                }
+            final File[] files = tableModel.getFilesAt(selRows);
+            // apply: moving top-down for UP/TOP and bottom-up for DOWN/BOTTOM keeps the relative order
+            final boolean downwards = movement == MOVE.DOWN || movement == MOVE.BOTTOM;
+            for (int k = 0; k < files.length; k++) {
+                final int i = downwards ? files.length - 1 - k : k;
+                final int from = tableModel.getIndexOf(files[i]);
+                tableModel.move(from, newRows[i]);
+            }
+            table.clearSelection();
+            for (int row : newRows) {
+                table.addRowSelectionInterval(row, row);
             }
         }
+    }
+
+    /**
+     * Computes the new positions of the selected rows (sorted ascending) for a move; the relative order of the
+     * selected rows is kept.
+     *
+     * @return the new row of each selected row, or null if nothing moves
+     */
+    static int[] computeMove(final int[] selRows, final int rowCount, final MOVE movement) {
+        if (selRows == null || selRows.length == 0) {
+            return null;
+        }
+        final int[] rows = selRows.clone();
+        java.util.Arrays.sort(rows);
+        final int n = rows.length;
+        final int[] result = new int[n];
+        switch (movement) {
+            case TOP:
+                for (int i = 0; i < n; i++) result[i] = i;
+                break;
+            case BOTTOM:
+                for (int i = 0; i < n; i++) result[i] = rowCount - n + i;
+                break;
+            case UP:
+                for (int i = 0; i < n; i++) {
+                    final int limit = i == 0 ? 0 : result[i - 1] + 1;
+                    result[i] = Math.max(limit, rows[i] - 1);
+                }
+                break;
+            case DOWN:
+                for (int i = n - 1; i >= 0; i--) {
+                    final int limit = i == n - 1 ? rowCount - 1 : result[i + 1] - 1;
+                    result[i] = Math.min(limit, rows[i] + 1);
+                }
+                break;
+        }
+        return java.util.Arrays.equals(rows, result) ? null : result;
     }
 }

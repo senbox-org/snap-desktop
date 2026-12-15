@@ -84,11 +84,12 @@ public class NestWorldMapPaneDataModel {
 
     public GeoPos[] getSelectionBox() {
         final GeoPos[] selectionBox = new GeoPos[5];
-        selectionBox[0] = selectionBoxStart;
+        // copies: callers (e.g. Boundary, which normalises longitudes in place) must not change the selection
+        selectionBox[0] = new GeoPos(selectionBoxStart.getLat(), selectionBoxStart.getLon());
         selectionBox[1] = new GeoPos(selectionBoxStart.getLat(), selectionBoxEnd.getLon());
-        selectionBox[2] = selectionBoxEnd;
+        selectionBox[2] = new GeoPos(selectionBoxEnd.getLat(), selectionBoxEnd.getLon());
         selectionBox[3] = new GeoPos(selectionBoxEnd.getLat(), selectionBoxStart.getLon());
-        selectionBox[4] = selectionBoxStart;
+        selectionBox[4] = new GeoPos(selectionBoxStart.getLat(), selectionBoxStart.getLon());
         return selectionBox;
     }
 

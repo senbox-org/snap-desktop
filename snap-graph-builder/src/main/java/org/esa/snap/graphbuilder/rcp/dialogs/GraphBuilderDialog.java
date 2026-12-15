@@ -51,6 +51,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.*;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.logging.Level;
 import java.util.prefs.Preferences;
 
 /**
@@ -81,7 +84,10 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
     private boolean initGraphEnabled = true;
 
     GraphExecuter graphEx;
-    private boolean isProcessing = false;
+    private volatile boolean isProcessing = false;
+    private volatile boolean closed = false;
+    private final List<AbstractButton> editButtons = new ArrayList<>();
+    private ProcessThread processThread = null;
     private boolean allowGraphBuilding = true;
     private final List<ProcessingListener> listenerList = new ArrayList<>(1);
 
@@ -112,7 +118,8 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
 
     @Override
     public HelpCtx getHelpCtx() {
-        return new HelpCtx("addLandCoverBand");
+        final String helpId = getHelpID();
+        return new HelpCtx(helpId != null ? helpId : "graph_builder");
     }
 
     /**
@@ -224,6 +231,8 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
         final AbstractButton validateButton = DialogUtils.createButton("validateButton", "Validate", validateIcon, panel, DialogUtils.ButtonStyle.TextAndIcon);
         validateButton.addActionListener(e -> validateAllNodes());
 
+        editButtons.addAll(Arrays.asList(processButton, saveButton, loadButton, clearButton, infoButton, validateButton));
+
         gbc.weightx = 0;
         if (allowGraphBuilding) {
             panel.add(loadButton, gbc);
@@ -240,6 +249,9 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
      * Validates the input and then call the GPF to execute the graph
      */
     public void doProcessing() {
+        if (isProcessing) {
+            return;     // a run is already in progress (e.g. double click on Run or Finish)
+        }
 
         if (validateAllNodes()) {
             if (!checkIfOutputExists()) {
@@ -250,11 +262,62 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
 
             progressBar.setValue(0);
 
-            final ProcessThread processThread = new ProcessThread(progBarMonitor);
+            isProcessing = true;
+            setEditingEnabled(false);
+            progBarMonitor.reset();
+            processThread = new ProcessThread(progBarMonitor);
             processThread.execute();
 
         } else {
             showErrorDialog(statusLabel.getText());
+        }
+    }
+
+    private void setEditingEnabled(final boolean enabled) {
+        for (AbstractButton b : editButtons) {
+            b.setEnabled(enabled);
+        }
+        if (getJDialog().getJMenuBar() != null) {
+            for (int i = 0; i < getJDialog().getJMenuBar().getMenuCount(); i++) {
+                final JMenu menu = getJDialog().getJMenuBar().getMenu(i);
+                if (menu != null) {
+                    menu.setEnabled(enabled);
+                }
+            }
+        }
+    }
+
+    /**
+     * Cancels a running process and releases the graph context and operator UI resources.
+     */
+    @Override
+    protected void onClose() {
+        if (isProcessing) {
+            final int answer = JOptionPane.showConfirmDialog(getJDialog(),
+                    "Processing is still running. Cancel processing and close?", "Close",
+                    JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+            if (answer != JOptionPane.YES_OPTION) {
+                return;
+            }
+            closed = true;
+            cancelProcessing();     // the process thread disposes the graph context when it ends
+        } else {
+            closed = true;
+            releaseResources();
+        }
+        super.onClose();
+    }
+
+    private void releaseResources() {
+        try {
+            graphEx.disposeGraphContext();
+        } catch (Exception e) {
+            SystemUtils.LOG.log(Level.WARNING, "Unable to dispose graph context", e);
+        }
+        for (GraphNode n : graphEx.getGraphNodes()) {
+            if (n.getOperatorUI() != null) {
+                n.getOperatorUI().dispose();
+            }
         }
     }
 
@@ -274,7 +337,7 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
                         "File " + file.getPath() + " already exists.\nWould you like to overwrite?", "Overwrite?",
                         JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE, null, null, null);
 
-                if (answer == JOptionPane.NO_OPTION) {
+                if (answer != JOptionPane.YES_OPTION) {     // NO or dialog closed
                     return false;
                 }
             }
@@ -293,10 +356,11 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
             if (initGraphEnabled) {
                 result = graphEx.initGraph();
             }
-            if (!result && allowGraphBuilding) {
+            if (!result) {
                 statusLabel.setErrorMessage("Graph is incomplete");
             }
         } catch (Exception e) {
+            SystemUtils.LOG.log(Level.FINE, "Graph initialisation failed", e);
             if (e.getMessage() != null) {
                 statusLabel.setErrorMessage("Error: " + e.getMessage());
             } else {
@@ -355,10 +419,9 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
      * @param file the graph file to load
      */
     public void loadGraph(final File file) {
-        try {
+        try (InputStream in = new FileInputStream(file)) {
 
-            loadGraph(new FileInputStream(file), file);
-            if (allowGraphBuilding) {
+            if (loadGraph(in, file) && allowGraphBuilding) {
                 setTitle(file.getName());
             }
         } catch (IOException e) {
@@ -371,20 +434,41 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
      *
      * @param fileStream the graph file to load
      */
-    public void loadGraph(final InputStream fileStream, final File file) {
+    public boolean loadGraph(final InputStream fileStream, final File file) {
+        if (isProcessing) {
+            showErrorDialog("A graph cannot be loaded while processing");
+            return false;
+        }
+        final Component[] oldTabs = tabbedPanel.getComponents();
+        final String[] oldTitles = new String[tabbedPanel.getTabCount()];
+        for (int i = 0; i < oldTitles.length; i++) {
+            oldTitles[i] = tabbedPanel.getTitleAt(i);
+        }
+        boolean loaded = false;
         try {
             initGraphEnabled = false;
             tabbedPanel.removeAll();
             graphEx.loadGraph(fileStream, file, true, true);
+            loaded = true;
             if (allowGraphBuilding) {
                 graphPanel.showRightClickHelp(false);
                 refreshGraph();
             }
-            initGraphEnabled = true;
-            validateAllNodes();
         } catch (GraphException e) {
+            SystemUtils.LOG.log(Level.WARNING, "Unable to load graph", e);
+            // the executer keeps the previous graph on failure: restore its tabs
+            tabbedPanel.removeAll();
+            for (int i = 0; i < oldTitles.length && i < oldTabs.length; i++) {
+                tabbedPanel.addTab(oldTitles[i], oldTabs[i]);
+            }
             showErrorDialog(e.getMessage());
+        } finally {
+            initGraphEnabled = true;
         }
+        if (loaded) {
+            validateAllNodes();
+        }
+        return loaded;
     }
 
     private void refreshGraph() {
@@ -393,7 +477,7 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
         }
     }
 
-    public String getGraphAsString() throws GraphException, IOException {
+    public String getGraphAsString() throws GraphException {
         return graphEx.getGraphAsString();
     }
 
@@ -407,12 +491,22 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
      * Removes all tabs and clears the graph
      */
     public void clearGraph() {
-
+        if (isProcessing) {
+            return;
+        }
         initGraphEnabled = false;
-        tabbedPanel.removeAll();
-        graphEx.clearGraph();
-        refreshGraph();
-        initGraphEnabled = true;
+        try {
+            for (GraphNode n : graphEx.getGraphNodes()) {
+                if (n.getOperatorUI() != null) {
+                    n.getOperatorUI().dispose();
+                }
+            }
+            tabbedPanel.removeAll();
+            graphEx.clearGraph();
+            refreshGraph();
+        } finally {
+            initGraphEnabled = true;
+        }
         statusLabel.setText("");
     }
 
@@ -562,13 +656,19 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
             switch (eventType) {
                 case ADD_EVENT:
                     tabbedPanel.addTab(node.getID(), null, createOperatorTab(node), node.getID() + " Operator");
-                    if (node.getOperatorUI().hasError()) {
-                        statusLabel.setText(node.getOperatorUI().getErrorMessage());
+                    if (node.getOperatorUI() != null && node.getOperatorUI().hasError()) {
+                        statusLabel.setErrorMessage(node.getOperatorUI().getErrorMessage());
                     }
                     refreshGraph();
                     break;
                 case REMOVE_EVENT:
-                    tabbedPanel.remove(tabbedPanel.indexOfTab(node.getID()));
+                    final int index = tabbedPanel.indexOfTab(node.getID());
+                    if (index >= 0) {
+                        tabbedPanel.remove(index);
+                    }
+                    if (node.getOperatorUI() != null) {
+                        node.getOperatorUI().dispose();
+                    }
                     refreshGraph();
                     break;
                 case SELECT_EVENT:
@@ -587,15 +687,19 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
                     throw new Exception("Unhandled GraphExecuter event " + eventType.name());
             }
         } catch (Exception e) {
+            SystemUtils.LOG.log(Level.WARNING, "Graph event failed", e);
             String msg = e.getMessage();
             if (msg == null || msg.isEmpty()) {
                 msg = e.toString();
             }
-            statusLabel.setText(msg);
+            statusLabel.setErrorMessage(msg);
         }
     }
 
     void initGraphOnConnect() {
+        if (isProcessing) {
+            return;
+        }
         try {
             boolean prev = initGraphEnabled;
             initGraphEnabled = true;
@@ -606,66 +710,101 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
         }
     }
 
+    /**
+     * Creates the tab of a node. A failing operator UI (e.g. operator not installed) gets an error tab instead, so
+     * that every node has a tab and its parameters are kept as loaded.
+     */
     private JComponent createOperatorTab(final GraphNode node) {
         final OperatorUI operatorUI = node.getOperatorUI();
-        final JComponent opTab = operatorUI.CreateOpTab(node.getOperatorName(), node.getParameterMap(), appContext);
-        operatorUI.addSelectionChangeListener(new SourceSelectionChangeListener());
-        return opTab;
+        if (operatorUI == null) {
+            return new JLabel("No parameters");
+        }
+        try {
+            final JComponent opTab = operatorUI.CreateOpTab(node.getOperatorName(), node.getParameterMap(), appContext);
+            operatorUI.addSelectionChangeListener(new SourceSelectionChangeListener());
+            return opTab;
+        } catch (Exception e) {
+            SystemUtils.LOG.log(Level.WARNING, "Unable to create the UI of " + node.getID(), e);
+            statusLabel.setErrorMessage(node.getID() + ": " + GraphExecuter.messageOf(e));
+            return new JLabel("<html>Unable to create the parameters of " + node.getID() + ":<br>" +
+                    GraphExecuter.messageOf(e) + "<br>The parameters are kept unchanged.</html>");
+        }
     }
 
-    private class ProcessThread extends SwingWorker<GraphExecuter, Object> {
+    private class ProcessThread extends SwingWorker<GraphExecuter.ExecutionStatus, Object> {
 
         private final ProgressMonitor pm;
-        private Date executeStartTime = null;
-        private boolean errorOccured = false;
+        private final Date executeStartTime = Calendar.getInstance().getTime();
 
         ProcessThread(final ProgressMonitor pm) {
             this.pm = pm;
         }
 
         @Override
-        protected GraphExecuter doInBackground() {
+        protected GraphExecuter.ExecutionStatus doInBackground() throws Exception {
 
             pm.beginTask("Processing Graph...", 10);
             try {
-                executeStartTime = Calendar.getInstance().getTime();
-                isProcessing = true;
-                graphEx.executeGraph(pm);
-
-            } catch (Throwable e) {
-                if (e.getMessage() != null && !e.getMessage().isEmpty())
-                    statusLabel.setText(e.getMessage());
-                else
-                    statusLabel.setText(e.getCause().toString());
-                errorOccured = true;
+                return graphEx.executeGraph(pm);
             } finally {
-                isProcessing = false;
-                graphEx.disposeGraphContext();
-                // free cache
-                SystemUtils.freeAllMemory();
-
-                pm.done();
+                try {
+                    graphEx.disposeGraphContext();
+                } finally {
+                    // free cache
+                    SystemUtils.freeAllMemory();
+                    pm.done();
+                }
             }
-            return graphEx;
         }
 
         @Override
         public void done() {
-            if (!errorOccured) {
-                final Date now = Calendar.getInstance().getTime();
-                final long totalSeconds = (now.getTime() - executeStartTime.getTime()) / 1000;
+            isProcessing = false;
+            processThread = null;
+            setEditingEnabled(true);
 
-                statusLabel.setText(ProductFunctions.getProcessingStatistics(totalSeconds));
-
-                final List<File> fileList = graphEx.getProductsToOpenInDAT();
-                final File[] files = fileList.toArray(new File[0]);
-                notifyMSG(ProcessingListener.MSG.DONE, files);
-
-                ProcessingStats stats = openTargetProducts(files);
-                statusLabel.setText(ProductFunctions.getProcessingStatistics(totalSeconds, stats.totalBytes, stats.totalPixels));
-                if (SnapApp.getDefault().getPreferences().getBoolean(GPF.BEEP_AFTER_PROCESSING_PROPERTY, false)) {
-                    Toolkit.getDefaultToolkit().beep();
+            final GraphExecuter.ExecutionStatus status;
+            try {
+                status = get();
+            } catch (InterruptedException | CancellationException e) {
+                statusLabel.setWarningMessage("Processing cancelled");
+                notifyMSG(ProcessingListener.MSG.UPDATE, "Processing cancelled");
+                return;
+            } catch (ExecutionException e) {
+                final Throwable cause = e.getCause() != null ? e.getCause() : e;
+                SystemUtils.LOG.log(Level.SEVERE, "Graph processing failed", cause);
+                final String msg = GraphExecuter.messageOf(cause);
+                statusLabel.setErrorMessage("Error: " + msg);
+                if (!closed) {
+                    showErrorDialog("Processing failed:\n" + msg);
                 }
+                // listeners (wizards) learn that no DONE will follow
+                notifyMSG(ProcessingListener.MSG.UPDATE, "Processing failed: " + msg);
+                return;
+            }
+
+            if (status == GraphExecuter.ExecutionStatus.CANCELLED) {
+                statusLabel.setWarningMessage("Processing cancelled. The output is incomplete.");
+                notifyMSG(ProcessingListener.MSG.UPDATE, "Processing cancelled");
+                return;
+            }
+            if (closed) {
+                return;
+            }
+
+            final Date now = Calendar.getInstance().getTime();
+            final long totalSeconds = (now.getTime() - executeStartTime.getTime()) / 1000;
+
+            statusLabel.setOkMessage(ProductFunctions.getProcessingStatistics(totalSeconds));
+
+            final List<File> fileList = graphEx.getProductsToOpenInDAT();
+            final File[] files = fileList.toArray(new File[0]);
+            notifyMSG(ProcessingListener.MSG.DONE, files);
+
+            ProcessingStats stats = openTargetProducts(files);
+            statusLabel.setOkMessage(ProductFunctions.getProcessingStatistics(totalSeconds, stats.totalBytes, stats.totalPixels));
+            if (SnapApp.getDefault().getPreferences().getBoolean(GPF.BEEP_AFTER_PROCESSING_PROPERTY, false)) {
+                Toolkit.getDefaultToolkit().beep();
             }
         }
     }
@@ -679,7 +818,7 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
                     appContext.getProductManager().addProduct(product);
 
                     stats.totalBytes += ProductFunctions.getRawStorageSize(product);
-                    stats.totalPixels = ProductFunctions.getTotalPixels(product);
+                    stats.totalPixels += ProductFunctions.getTotalPixels(product);
                 }
             } catch (IOException e) {
                 showErrorDialog(e.getMessage());

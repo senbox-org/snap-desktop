@@ -21,9 +21,13 @@ import org.esa.snap.graphbuilder.rcp.dialogs.support.GraphNode;
 import org.junit.Test;
 
 import java.io.File;
+import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class BatchGraphDialogTest {
@@ -36,7 +40,8 @@ public class BatchGraphDialogTest {
         graphNodes[0] = new GraphNode(new Node("Read", "theReader"));
         graphNodes[1] = new GraphNode(new Node("Process", "the_processor"));
 
-        final GraphNode node = new GraphNode(new Node("Write", "WriteOp"));
+        // matched by operator, not by node id
+        final GraphNode node = new GraphNode(new Node("MyWriter", "Write"));
         node.getParameterMap().put("file", new File("whatever"));
         graphNodes[2] = node;
 
@@ -44,6 +49,16 @@ public class BatchGraphDialogTest {
 
         Map<String, Object> parameterMap = graphNodes[2].getParameterMap();
         assertFalse(parameterMap.containsKey("file"));
+    }
+
+    @Test
+    public void testFindCollision() {
+        final Map<String, String> used = new HashMap<>();
+        assertNull(BatchGraphDialog.findCollision(new File[]{new File("out/a.dim")}, used, "in1"));
+        assertNull(BatchGraphDialog.findCollision(new File[]{new File("out/b.dim")}, used, "in2"));
+        final String msg = BatchGraphDialog.findCollision(new File[]{new File("OUT/A.dim")}, used, "in3");
+        assertNotNull(msg);
+        assertTrue(msg, msg.contains("in1"));
     }
 
     @Test

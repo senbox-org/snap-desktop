@@ -32,6 +32,8 @@ import java.awt.Dimension;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.io.File;
+import java.util.Arrays;
+import java.util.Comparator;
 
 /**
  * Provides a dynamic graphs menu reflecting the graph file contents of ./snap/graphs
@@ -76,18 +78,32 @@ public class GraphsMenu {
         return menuBar;
     }
 
-    private void createGraphMenu(final JMenu menu, final File path) {
+    void createGraphMenu(final JMenu menu, final File path) {
+        createGraphMenu(menu, path, 0);
+    }
+
+    private static final int MAX_MENU_DEPTH = 8;
+
+    private void createGraphMenu(final JMenu menu, final File path, final int depth) {
+        if (depth > MAX_MENU_DEPTH) return;     // guards against symbolic link loops
         final File[] filesList = path.listFiles();
         if (filesList == null || filesList.length == 0) return;
+        Arrays.sort(filesList, Comparator.comparing((File f) -> !f.isDirectory())
+                .thenComparing(f -> f.getName().toLowerCase()));
 
         for (final File file : filesList) {
             final String name = file.getName();
-            if (file.isDirectory() && !file.isHidden() && !name.equalsIgnoreCase("internal")) {
-                final JMenu subMenu = new JMenu(name);
-                menu.add(subMenu);
-                createGraphMenu(subMenu, file);
+            if (file.isHidden()) {
+                continue;
+            }
+            if (file.isDirectory()) {
+                if (!name.equalsIgnoreCase("internal")) {
+                    final JMenu subMenu = new JMenu(name);
+                    menu.add(subMenu);
+                    createGraphMenu(subMenu, file, depth + 1);
+                }
             } else if (name.toLowerCase().endsWith(".xml")) {
-                final JMenuItem item = new JMenuItem(name.substring(0, name.indexOf(".xml")));
+                final JMenuItem item = new JMenuItem(getGraphName(name));
                 item.addActionListener(new ActionListener() {
 
                     public void actionPerformed(final ActionEvent e) {
@@ -97,6 +113,16 @@ public class GraphsMenu {
                 menu.add(item);
             }
         }
+    }
+
+    /**
+     * The menu label of a graph file: the name without its (case-insensitive) .xml extension.
+     */
+    static String getGraphName(final String fileName) {
+        if (fileName.toLowerCase().endsWith(".xml")) {
+            return fileName.substring(0, fileName.length() - 4);
+        }
+        return fileName;
     }
 
     private class LoadAction extends AbstractAction {
@@ -145,7 +171,7 @@ public class GraphsMenu {
             try {
                 xml = graphDialog.getGraphAsString();
             } catch (Exception e) {
-                xml = "Unable to diaplay graph "+ e.toString();
+                xml = "Unable to display graph " + e.getMessage();
             }
 
             JTextArea textArea = new JTextArea(xml);

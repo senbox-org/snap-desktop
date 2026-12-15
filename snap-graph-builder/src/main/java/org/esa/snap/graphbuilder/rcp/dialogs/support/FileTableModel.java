@@ -18,6 +18,7 @@ package org.esa.snap.graphbuilder.rcp.dialogs.support;
 import javax.swing.table.TableColumnModel;
 import javax.swing.table.TableModel;
 import java.io.File;
+import java.util.Collection;
 
 /**
  * Interfrace for FileModel
@@ -43,4 +44,27 @@ public interface FileTableModel extends TableModel {
     int getIndexOf(final File file);
 
     void move(final int oldIndex, final int newIndex);
+
+    /**
+     * Adds files; files already in the list are ignored.
+     */
+    default void addFiles(final Collection<File> files) {
+        for (File file : files) {
+            addFile(file);
+        }
+    }
+
+    /**
+     * Reads the details of all rows again, also those already read.
+     */
+    default void refreshAll() {
+        refresh();
+    }
+
+    /**
+     * @return the number of rows whose details would be read by {@link #refresh()}
+     */
+    default int getUnreadCount() {
+        return getRowCount();
+    }
 }

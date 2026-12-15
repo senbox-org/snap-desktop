@@ -25,6 +25,7 @@ import org.esa.snap.core.gpf.OperatorSpiRegistry;
 import org.esa.snap.core.gpf.annotations.OperatorMetadata;
 import org.esa.snap.core.gpf.common.WriteOp;
 import org.esa.snap.core.gpf.graph.*;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUtils;
 import org.esa.snap.core.util.io.SnapFileFilter;
 import org.esa.snap.engine_utilities.gpf.ReaderUtils;
@@ -32,9 +33,13 @@ import org.esa.snap.graphbuilder.gpf.ui.OperatorUI;
 import org.esa.snap.graphbuilder.gpf.ui.OperatorUIRegistry;
 import org.esa.snap.rcp.util.Dialogs;
 
-import javax.swing.*;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
+import java.util.logging.Level;
 
 public class GraphExecuter extends Observable {
 
@@ -44,6 +49,7 @@ public class GraphExecuter extends Observable {
     private GraphProcessor processor;
     private String graphDescription = "";
     private File lastLoadedGraphFile = null;
+    private volatile boolean executing = false;
 
     private final GraphNodeList graphNodeList = new GraphNodeList();
     private final static String LAST_GRAPH_PATH = "graphbuilder.last_graph_path";
@@ -65,11 +71,31 @@ public class GraphExecuter extends Observable {
         return graphNodeList;
     }
 
+    /**
+     * Outcome of {@link #executeGraph(ProgressMonitor)}.
+     */
+    public enum ExecutionStatus {COMPLETED, CANCELLED}
+
     public void clearGraph() {
-        graph = null;
+        checkNotExecuting();
+        disposeGraphContext();
         graph = new Graph("Graph");
         lastLoadedGraphFile = null;
+        graphDescription = "";
         graphNodeList.clear();
+    }
+
+    /**
+     * @return true while {@link #executeGraph(ProgressMonitor)} runs. The graph must not be modified meanwhile.
+     */
+    public boolean isExecuting() {
+        return executing;
+    }
+
+    private void checkNotExecuting() {
+        if (executing) {
+            throw new IllegalStateException("The graph cannot be modified while it is being processed");
+        }
     }
 
     public void setSelectedNode(GraphNode node) {
@@ -90,6 +116,9 @@ public class GraphExecuter extends Observable {
     boolean isOperatorInternal(String alias) {
         final OperatorSpiRegistry registry = gpf.getOperatorSpiRegistry();
         final OperatorSpi operatorSpi = registry.getOperatorSpi(alias);
+        if (operatorSpi == null) {
+            return true;
+        }
         final OperatorMetadata operatorMetadata = operatorSpi.getOperatorClass().getAnnotation(OperatorMetadata.class);
         return !(operatorMetadata != null && !operatorMetadata.internal());
     }
@@ -97,6 +126,9 @@ public class GraphExecuter extends Observable {
     String getOperatorCategory(String alias) {
         final OperatorSpiRegistry registry = gpf.getOperatorSpiRegistry();
         final OperatorSpi operatorSpi = registry.getOperatorSpi(alias);
+        if (operatorSpi == null) {
+            return "";
+        }
         final OperatorMetadata operatorMetadata = operatorSpi.getOperatorClass().getAnnotation(OperatorMetadata.class);
         if (operatorMetadata != null)
             return operatorMetadata.category();
@@ -104,10 +136,12 @@ public class GraphExecuter extends Observable {
     }
 
     public GraphNode addOperator(final String opName) {
+        checkNotExecuting();
 
         String id = opName;
         int cnt = 1;
-        while (graphNodeList.findGraphNode(id) != null) {
+        // ids are unique case-insensitively, as required by Graph
+        while (graphNodeList.findGraphNode(id) != null || graph.getNode(id) != null) {
             ++cnt;
             id = opName + '(' + cnt + ')';
         }
@@ -153,18 +187,23 @@ public class GraphExecuter extends Observable {
         return newGraphNode;
     }
 
+    /**
+     * Keeps writers at the end of the node list (display/tab order). Connections are not touched.
+     */
     private void moveWriterToLast(final Graph graph) {
         final String writeOperatorAlias = OperatorSpi.getOperatorAlias(WriteOp.class);
-        final GraphNode writerNode = graphNodeList.findGraphNode(writeOperatorAlias);
-        if (writerNode != null) {
-            removeNode(writerNode);
-
-            graphNodeList.add(writerNode);
+        for (GraphNode writerNode : graphNodeList.findAllGraphNodeByOperator(writeOperatorAlias)) {
+            graphNodeList.moveToEnd(writerNode);
+            graph.removeNode(writerNode.getID());
             graph.addNode(writerNode.getNode());
         }
     }
 
     public void removeOperator(final GraphNode node) {
+        checkNotExecuting();
+        if (node == null) {
+            return;
+        }
 
         notifyGraphEvent(new GraphEvent(events.REMOVE_EVENT, node));
 
@@ -182,7 +221,7 @@ public class GraphExecuter extends Observable {
         final GraphNode[] nodes = nodeList.toArray(new GraphNode[nodeList.size()]);
 
         for (int i = 0; i < nodes.length - 1; ++i) {
-            if (!nodes[i].hasSources()) {
+            if (!nodes[i].hasSources() && !graphNodeList.wouldCreateCycle(nodes[i], nodes[i + 1])) {
                 nodes[i].connectOperatorSource(nodes[i + 1].getID());
             }
         }
@@ -202,7 +241,7 @@ public class GraphExecuter extends Observable {
     }
 
     public void setOperatorParam(final String id, final String paramName, final String value) {
-        final Node node = graph.getNode(id);
+        final Node node = getExistingNode(id);
         DomElement xml = node.getConfiguration().getChild(paramName);
         if (xml == null) {
             xml = new XppDomElement(paramName);
@@ -212,9 +251,17 @@ public class GraphExecuter extends Observable {
     }
 
     public String getOperatorParam(final String id, final String paramName) {
-        final Node node = graph.getNode(id);
+        final Node node = getExistingNode(id);
         DomElement xml = node.getConfiguration().getChild(paramName);
         return xml == null ? null : xml.getValue();
+    }
+
+    private Node getExistingNode(final String id) {
+        final Node node = graph.getNode(id);
+        if (node == null) {
+            throw new IllegalArgumentException("Graph has no node " + id);
+        }
+        return node;
     }
 
     private void assignAllParameters() throws GraphException {
@@ -230,55 +277,106 @@ public class GraphExecuter extends Observable {
         graph.setAppData("Presentation", presentationXML);
     }
 
+    /**
+     * Initialises the graph: the operators are created and the source products opened. The previous context is
+     * disposed. Product sets and sub-graphs are temporarily expanded and always restored, also on failure.
+     *
+     * @return false if the graph is not complete (and nothing was initialised)
+     * @throws GraphException if the graph is being processed, contains a cycle or cannot be initialised
+     */
     public boolean initGraph() throws GraphException {
+        if (executing) {
+            throw new GraphException("The graph is being processed");
+        }
+        final List<String> cycle = graphNodeList.findCycle();
+        if (cycle != null) {
+            throw new GraphException("The graph contains a cycle: " + String.join(" -> ", cycle));
+        }
         if (graphNodeList.isGraphComplete()) {
             assignAllParameters();
 
-            ProductSetUIHandler productSetHandler = new ProductSetUIHandler(graph, graphNodeList);
-            SubGraphHandler subGraphHandler = new SubGraphHandler(graph, graphNodeList);
-
+            final GraphSnapshot snapshot = new GraphSnapshot(graph, graphNodeList);
             try {
+                new ProductSetUIHandler(graph, graphNodeList);
+                new SubGraphHandler(graph, graphNodeList);
+
                 recreateGraphContext();
                 graphNodeList.registerGraphNodeUpdaters(graphContext);
                 graphContext.init(null);
-                //todo recreateGraphContext();
-            } catch (Exception e) {
-                throw new GraphException(e.getMessage());
+            } catch (GraphException e) {
+                disposeGraphContext();
+                throw e;
+            } catch (Exception | StackOverflowError e) {
+                disposeGraphContext();
+                SystemUtils.LOG.log(Level.WARNING, "Unable to initialise graph", e);
+                throw new GraphException(messageOf(e), e);
             } finally {
-                subGraphHandler.restore();
-                productSetHandler.restore();
+                snapshot.restore();
             }
             return true;
         }
+        // never leave a stale context of a previous graph that could be executed by mistake
+        disposeGraphContext();
         return false;
     }
 
+    public static String messageOf(final Throwable e) {
+        final String msg = e.getMessage();
+        if (msg != null && !msg.isEmpty()) {
+            return msg;
+        }
+        return e.getCause() != null && e.getCause() != e ? messageOf(e.getCause()) : e.toString();
+    }
+
     private void recreateGraphContext() throws GraphException {
-        if (graphContext != null)
-            graphContext.dispose();
+        disposeGraphContext();
 
         processor = new GraphProcessor();
         graphContext = new GraphContext(graph, false);
     }
 
+    /**
+     * Disposes the current graph context (operators and the products they opened). Safe to call repeatedly.
+     */
     public void disposeGraphContext() {
-        graphContext.dispose();
+        if (executing) {
+            throw new IllegalStateException("The graph context cannot be disposed while it is being processed");
+        }
+        if (graphContext != null) {
+            try {
+                graphContext.dispose();
+            } finally {
+                graphContext = null;
+                processor = null;
+            }
+        }
     }
 
     /**
-     * Begins graph processing
+     * Begins graph processing on the context created by the last successful {@link #initGraph()}.
      *
      * @param pm The ProgressMonitor
+     * @return CANCELLED if the progress monitor was cancelled (outputs are then incomplete)
+     * @throws GraphException if the graph has not been initialised
      */
-    public void executeGraph(ProgressMonitor pm) {
-        processor.executeGraph(graphContext, pm);
+    public ExecutionStatus executeGraph(ProgressMonitor pm) throws GraphException {
+        if (graphContext == null || processor == null) {
+            throw new GraphException("The graph has not been initialised");
+        }
+        executing = true;
+        try {
+            processor.executeGraph(graphContext, pm);
+        } finally {
+            executing = false;
+        }
+        return pm.isCanceled() ? ExecutionStatus.CANCELLED : ExecutionStatus.COMPLETED;
     }
 
     public File[] getPotentialOutputFiles() {
         final List<File> fileList = new ArrayList<>();
         final Node[] nodes = graph.getNodes();
         for (Node n : nodes) {
-            if (n.getOperatorName().startsWith(OperatorSpi.getOperatorAlias(WriteOp.class))) {
+            if (n.getOperatorName().equalsIgnoreCase(OperatorSpi.getOperatorAlias(WriteOp.class))) {
                 final DomElement config = n.getConfiguration();
                 final DomElement fileParam = config.getChild("file");
                 if (fileParam != null) {
@@ -306,97 +404,116 @@ public class GraphExecuter extends Observable {
         return filePath;
     }
 
-    private void writeGraph(final String filePath) throws GraphException {
-
-        try (FileWriter fileWriter = new FileWriter(filePath)) {
-            assignAllParameters();
-            GraphIO.write(graph, fileWriter);
-        } catch (Exception e) {
-            throw new GraphException("Unable to write graph to " + filePath + '\n' + e.getMessage());
+    /**
+     * Writes the graph in UTF-8. The XML is produced completely before the target is touched, and the target is
+     * replaced atomically, so a failure never truncates an existing graph file.
+     */
+    void writeGraph(final String filePath) throws GraphException {
+        final String xml = getGraphAsString();
+        final Path target = new File(filePath).getAbsoluteFile().toPath();
+        Path tmp = null;
+        try {
+            final Path dir = target.getParent();
+            if (dir != null) {
+                Files.createDirectories(dir);
+            }
+            tmp = Files.createTempFile(dir, target.getFileName().toString(), ".tmp");
+            Files.write(tmp, xml.getBytes(StandardCharsets.UTF_8));
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException e) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            throw new GraphException("Unable to write graph to " + filePath + '\n' + messageOf(e), e);
+        } finally {
+            if (tmp != null) {
+                try {
+                    Files.deleteIfExists(tmp);
+                } catch (IOException ignored) {
+                    // best effort
+                }
+            }
         }
     }
 
-    public String getGraphAsString() throws GraphException, IOException {
+    public String getGraphAsString() throws GraphException {
         final StringWriter stringWriter = new StringWriter();
         try {
             assignAllParameters();
             GraphIO.write(graph, stringWriter);
+        } catch (GraphException e) {
+            throw e;
         } catch (Exception e) {
-            throw new GraphException("Unable to write graph to string" + '\n' + e.getMessage());
-        } finally {
-            stringWriter.close();
+            throw new GraphException("Unable to write graph to string" + '\n' + messageOf(e), e);
         }
         return stringWriter.toString();
     }
 
+    /**
+     * Loads a graph. The graph is parsed and all nodes (and their UIs) are created before anything is replaced, so
+     * a failure leaves the current graph untouched. Observers are notified on the calling thread; call it on the
+     * EDT when UIs are created (addUI).
+     *
+     * @param wait ignored, loading is always synchronous (kept for compatibility)
+     */
     public void loadGraph(final InputStream fileStream, final File file, final boolean addUI, final boolean wait) throws GraphException {
         if (fileStream == null) {
-            return;
+            throw new GraphException("Unable to load graph " + (file != null ? file.getPath() : "") + ": no input");
         }
-
+        checkNotExecuting();
+        final String name = file != null ? file.getPath() : "";
+        final Graph graphFromFile;
         try {
-            final LoadGraphThread loadGraphThread = new LoadGraphThread(fileStream, addUI);
-            loadGraphThread.execute();
-            if (wait) {
-                loadGraphThread.get();
-            }
-
-            lastLoadedGraphFile = file;
-        } catch (Throwable e) {
-            throw new GraphException("Unable to load graph " + fileStream + '\n' + e.getMessage());
+            graphFromFile = GPFProcessor.readGraph(new InputStreamReader(fileStream, StandardCharsets.UTF_8), null);
+        } catch (Exception e) {
+            throw new GraphException("Unable to load graph " + name + '\n' + messageOf(e), e);
         }
-    }
-
-    private class LoadGraphThread extends SwingWorker<Graph, Object> {
-        private final InputStream fileStream;
-        private final boolean addUI;
-
-        LoadGraphThread(final InputStream fileStream, final boolean addUI) {
-            this.fileStream = fileStream;
-            this.addUI = addUI;
-        }
-
-        @Override
-        protected Graph doInBackground() throws Exception {
-            final Graph graphFromFile = GPFProcessor.readGraph(new InputStreamReader(fileStream), null);
+        try {
             setGraph(graphFromFile, addUI);
-            notifyGraphEvent(new GraphEvent(events.REFRESH_EVENT, null));
-            return graphFromFile;
+        } catch (GraphException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new GraphException("Unable to load graph " + name + '\n' + messageOf(e), e);
         }
+        lastLoadedGraphFile = file;
+        notifyGraphEvent(new GraphEvent(events.REFRESH_EVENT, null));
     }
 
     private void setGraph(final Graph graphFromFile, final boolean addUI) throws GraphException {
-        if (graphFromFile != null) {
-            graph = graphFromFile;
-            graphNodeList.clear();
+        if (graphFromFile == null) {
+            throw new GraphException("Graph is empty");
+        }
 
-            final XppDom presentationXML = graph.getApplicationData("Presentation");
+        final XppDom presentationXML = graphFromFile.getApplicationData("Presentation");
+        String description = "";
+        if (presentationXML != null) {
+            final XppDom descXML = presentationXML.getChild("Description");
+            if (descXML != null && descXML.getValue() != null) {
+                description = descXML.getValue();
+            }
+        }
+
+        // build everything first, then swap: a failure leaves the current graph unchanged
+        final List<GraphNode> newNodes = new ArrayList<>();
+        for (Node n : graphFromFile.getNodes()) {
+            final GraphNode newGraphNode = new GraphNode(n);
             if (presentationXML != null) {
-                // get graph description
-                final XppDom descXML = presentationXML.getChild("Description");
-                if (descXML != null && descXML.getValue() != null) {
-                    graphDescription = descXML.getValue();
-                }
+                newGraphNode.setDisplayParameters(presentationXML);
             }
-
-            final Node[] nodes = graph.getNodes();
-            for (Node n : nodes) {
-                final GraphNode newGraphNode = new GraphNode(n);
-                if (presentationXML != null) {
-                    newGraphNode.setDisplayParameters(presentationXML);
-                }
-                graphNodeList.add(newGraphNode);
-
-                if (addUI) {
-                    final OperatorUI ui = OperatorUIRegistry.CreateOperatorUI(newGraphNode.getOperatorName());
-                    if (ui == null) {
-                        throw new GraphException("Unable to load " + newGraphNode.getOperatorName());
-                    }
-                    newGraphNode.setOperatorUI(ui);
-                }
-
-                notifyGraphEvent(new GraphEvent(events.ADD_EVENT, newGraphNode));
+            if (addUI) {
+                newGraphNode.setOperatorUI(OperatorUIRegistry.CreateOperatorUI(newGraphNode.getOperatorName()));
             }
+            newNodes.add(newGraphNode);
+        }
+
+        disposeGraphContext();
+        graph = graphFromFile;
+        graphDescription = description;
+        graphNodeList.clear();
+        for (GraphNode newGraphNode : newNodes) {
+            graphNodeList.add(newGraphNode);
+            notifyGraphEvent(new GraphEvent(events.ADD_EVENT, newGraphNode));
         }
     }
 
@@ -423,18 +540,18 @@ public class GraphExecuter extends Observable {
                             fileList.add(file);
                         } else {
                             final DomElement formatParam = config.getChild("formatName");
-                            final String format = formatParam.getValue();
-
-                            final String ext = ReaderUtils.findExtensionForFormat(format);
-
-                            File newFile = new File(file.getAbsolutePath() + ext);
-                            if (newFile.exists()) {
-                                fileList.add(newFile);
-                            } else {
-                                final String name = FileUtils.getFilenameWithoutExtension(file);
-                                newFile = new File(name + ext);
-                                if (newFile.exists())
+                            final String format = formatParam != null ? formatParam.getValue() : null;
+                            final String ext = format != null ? ReaderUtils.findExtensionForFormat(format) : null;
+                            if (ext != null) {
+                                File newFile = new File(file.getAbsolutePath() + ext);
+                                if (newFile.exists()) {
                                     fileList.add(newFile);
+                                } else {
+                                    final String name = FileUtils.getFilenameWithoutExtension(file);
+                                    newFile = new File(file.getAbsoluteFile().getParentFile(), name + ext);
+                                    if (newFile.exists())
+                                        fileList.add(newFile);
+                                }
                             }
                         }
                     }

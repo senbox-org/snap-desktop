@@ -61,6 +61,14 @@ public abstract class AbstractInputPanel extends WizardPanel {
 
     public abstract WizardPanel getNextPanel();
 
+    @Override
+    public void dispose() {
+        if (sourcePanel != null) {
+            sourcePanel.releaseProducts();
+        }
+        super.dispose();
+    }
+
     protected abstract String getInstructions();
 
     private void createPanel() {

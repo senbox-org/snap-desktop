@@ -53,4 +53,11 @@ public interface OperatorUI {
     String getErrorMessage();
 
     void addSelectionChangeListener(SelectionChangeListener listener);
+
+    /**
+     * Releases resources held by the UI (listeners registered with the application, products it opened).
+     * Called when the node is removed or the dialog is closed. The default implementation does nothing.
+     */
+    default void dispose() {
+    }
 }

@@ -51,6 +51,7 @@ import org.esa.snap.engine_utilities.gpf.CommonReaders;
 import org.esa.snap.engine_utilities.util.ProductFunctions;
 import org.esa.snap.graphbuilder.gpf.ui.OperatorUI;
 import org.esa.snap.graphbuilder.gpf.ui.OperatorUIRegistry;
+import org.esa.snap.graphbuilder.gpf.ui.OperatorUIUtils;
 import org.esa.snap.graphbuilder.gpf.ui.UIValidation;
 import org.esa.snap.rcp.SnapApp;
 import org.esa.snap.rcp.actions.file.SaveProductAsAction;
@@ -161,20 +162,21 @@ public class SingleOperatorDialog extends SingleTargetProductDialog {
     public void hide() {
         productChangedHandler.releaseProduct();
         ioParametersPanel.releaseSourceProductSelectors();
+        opUI.dispose();
         super.hide();
     }
 
+    /**
+     * Creates the target product. The UI has been validated by {@link #onApply()}.
+     */
     @Override
     protected Product createTargetProduct() {
-        if (validateUI()) {
-            SystemUtils.freeAllMemory();
+        SystemUtils.freeAllMemory();
 
-            opUI.updateParameters();
+        opUI.updateParameters();
 
-            final HashMap<String, Product> sourceProducts = ioParametersPanel.createSourceProductsMap();
-            return GPF.createProduct(operatorName, parameterSupport.getParameterMap(), sourceProducts);
-        }
-        return null;
+        final HashMap<String, Product> sourceProducts = ioParametersPanel.createSourceProductsMap();
+        return GPF.createProduct(operatorName, parameterSupport.getParameterMap(), sourceProducts);
     }
 
     public String getTargetProductNameSuffix() {
@@ -225,37 +227,34 @@ public class SingleOperatorDialog extends SingleTargetProductDialog {
         final List<SourceProductSelector> sourceProductSelectorList = ioParametersPanel.getSourceProductSelectorList();
 
         if (sourceProductSelectorList.isEmpty()) {
-            Dialogs.showError("SourceProduct @Parameter not found in operator");
+            SystemUtils.LOG.warning("Operator " + operatorName + " has no source product parameter");
         } else {
-
-            sourceProductSelectorList.get(0).addSelectionChangeListener(new AbstractSelectionChangeListener() {
+            // all source products are passed to the operator UI, in selector order (reference first)
+            final AbstractSelectionChangeListener listener = new AbstractSelectionChangeListener() {
 
                 @Override
                 public void selectionChanged(SelectionChangeEvent event) {
-                    final Product selectedProduct = (Product) event.getSelection().getSelectedValue();
-                    if (selectedProduct != null) { //&& form != null) {
+                    final List<Product> selected = new ArrayList<>();
+                    for (SourceProductSelector selector : sourceProductSelectorList) {
+                        final Product p = selector.getSelectedProduct();
+                        if (p != null) {
+                            selected.add(p);
+                        }
+                    }
+                    final Product firstProduct = sourceProductSelectorList.get(0).getSelectedProduct();
+                    if (firstProduct != null) {
                         final TargetProductSelectorModel targetProductSelectorModel = getTargetProductSelector().getModel();
-                        targetProductSelectorModel.setProductName(selectedProduct.getName() + getTargetProductNameSuffix());
-                        opUI.setSourceProducts(new Product[]{selectedProduct});
+                        targetProductSelectorModel.setProductName(
+                                OperatorUIUtils.toValidFileName(firstProduct.getName() + getTargetProductNameSuffix()));
                     }
+                    opUI.setSourceProducts(selected.isEmpty() ? null : selected.toArray(new Product[0]));
                 }
-            });
-        }
-
-        if (propertySet.getProperties().length > 0) {
-            if (!sourceProductSelectorList.isEmpty()) {
-                Property[] properties = propertySet.getProperties();
-                List<PropertyDescriptor> rdnTypeProperties = new ArrayList<>(properties.length);
-                for (Property property : properties) {
-                    PropertyDescriptor parameterDescriptor = property.getDescriptor();
-                    if (parameterDescriptor.getAttribute(RasterDataNodeValues.ATTRIBUTE_NAME) != null) {
-                        rdnTypeProperties.add(parameterDescriptor);
-                    }
-                }
-                rasterDataNodeTypeProperties = rdnTypeProperties.toArray(
-                        new PropertyDescriptor[rdnTypeProperties.size()]);
+            };
+            for (SourceProductSelector selector : sourceProductSelectorList) {
+                selector.addSelectionChangeListener(listener);
             }
         }
+
     }
 
     private boolean validateUI() {
@@ -272,133 +271,32 @@ public class SingleOperatorDialog extends SingleTargetProductDialog {
         return true;
     }
 
+    /**
+     * Validates the operator UI, then creates and writes the target product with the base dialog, which blocks the
+     * dialog while writing, keeps the product alive while it is written and reports the result.
+     */
     @Override
     protected void onApply() {
-        if (!canApply()) {
-            return;
-        }
-
-        String productDir = targetProductSelector.getModel().getProductDir().getAbsolutePath();
-        SnapApp.getDefault().getPreferences().put(SaveProductAsAction.PREFERENCES_KEY_LAST_PRODUCT_DIR, productDir);
         statusLabel.setText("");
-
-        Product targetProduct = null;
-        try {
-            targetProduct = createTargetProduct();
-            //if (targetProduct == null) {
-                //throw new NullPointerException("Target product is null.");
-            //}
-        } catch (Throwable t) {
-            handleInitialisationError(t);
-        }
-        if (targetProduct == null) {
+        if (!validateUI()) {
             return;
         }
-
-        targetProduct.setName(targetProductSelector.getModel().getProductName());
-        if (targetProductSelector.getModel().isSaveToFileSelected()) {
-            targetProduct.setFileLocation(targetProductSelector.getModel().getProductFile());
-            final ProgressMonitorSwingWorker worker = new ProductWriterWorker(targetProduct);
-            //worker.executeWithBlocking();
-            worker.execute();
-        } else if (targetProductSelector.getModel().isOpenInAppSelected()) {
-            appContext.getProductManager().addProduct(targetProduct);
-            showOpenInAppInfo();
+        final TargetProductSelectorModel model = targetProductSelector.getModel();
+        model.setProductName(OperatorUIUtils.toValidFileName(model.getProductName()));
+        if (!model.isSaveToFileSelected() && !model.isOpenInAppSelected()) {
+            Dialogs.showError("Select 'Save as' or 'Open in SNAP'.");
+            return;
         }
+        super.onApply();
     }
 
-    private class ProductWriterWorker extends ProgressMonitorSwingWorker<Product, Object> {
-
-        private final Product targetProduct;
-        private Date executeStartTime;
-
-        private ProductWriterWorker(Product targetProduct) {
-            super(getJDialog(), "Writing Target Product");
-            this.targetProduct = targetProduct;
+    @Override
+    protected void handleProcessingError(Throwable t) {
+        if (t instanceof java.util.concurrent.CancellationException) {
+            statusLabel.setText("Processing cancelled");
+            return;
         }
-
-        @Override
-        protected Product doInBackground(com.bc.ceres.core.ProgressMonitor pm) throws Exception {
-            final TargetProductSelectorModel model = getTargetProductSelector().getModel();
-            pm.beginTask("Writing...", model.isOpenInAppSelected() ? 100 : 95);
-
-            Product product = null;
-            try {
-                // free cache	// NESTMOD
-                JAI.getDefaultInstance().getTileCache().flush();
-                System.gc();
-
-                executeStartTime = Calendar.getInstance().getTime();
-                long t0 = System.currentTimeMillis();
-                Operator operator = null;
-                if (targetProduct.getProductReader() instanceof OperatorProductReader) {
-                    final OperatorProductReader opReader = (OperatorProductReader) targetProduct.getProductReader();
-                    Operator op = opReader.getOperatorContext().getOperator();
-                    OperatorDescriptor descriptor = op.getSpi().getOperatorDescriptor();
-                    if (descriptor.isAutoWriteDisabled()) {
-                        operator = op;
-                    }
-                }
-                if (operator == null) {
-                    WriteOp writeOp = new WriteOp(targetProduct, model.getProductFile(), model.getFormatName());
-                    writeOp.setDeleteOutputOnFailure(true);
-                    writeOp.setWriteEntireTileRows(true);
-                    writeOp.setClearCacheAfterRowWrite(false);
-                    operator = writeOp;
-                }
-                final OperatorExecutor executor = OperatorExecutor.create(operator);
-                executor.execute(SubProgressMonitor.create(pm, 95));
-
-                File targetFile = model.getProductFile();
-                if (model.isOpenInAppSelected() && targetFile.exists()) {
-                    product = CommonReaders.readProduct(targetFile);
-                    if (product == null) {
-                        product = targetProduct; // todo - check - this cannot be ok!!! (nf)
-                    }
-                    pm.worked(5);
-                }
-            } finally {
-                // free cache
-                JAI.getDefaultInstance().getTileCache().flush();
-                System.gc();
-
-                pm.done();
-
-                if (product != targetProduct) {
-                    targetProduct.dispose();
-                }
-            }
-            return product;
-        }
-
-        @Override
-        protected void done() {
-            final TargetProductSelectorModel model = getTargetProductSelector().getModel();
-            try {
-                final Product targetProduct = get();
-                if(targetProduct != null) {
-                    final Date now = Calendar.getInstance().getTime();
-                    final long totalSeconds = (now.getTime() - executeStartTime.getTime()) / 1000;
-                    final long totalBytes = ProductFunctions.getRawStorageSize(targetProduct);
-                    final long totalPixels = ProductFunctions.getTotalPixels(targetProduct);
-
-                    statusLabel.setText(ProductFunctions.getProcessingStatistics(totalSeconds, totalBytes, totalPixels));
-
-                    if (model.isOpenInAppSelected()) {
-                        appContext.getProductManager().addProduct(targetProduct);
-                        //showSaveAndOpenInAppInfo(saveTime);
-                    } else {
-                        //showSaveInfo(saveTime);
-                    }
-                }
-            } catch (InterruptedException e) {
-                // ignore
-            } catch (ExecutionException e) {
-                handleProcessingError(e.getCause());
-            } catch (Throwable t) {
-                handleProcessingError(t);
-            }
-        }
+        super.handleProcessingError(t);
     }
 
     private class ProductChangedHandler extends AbstractSelectionChangeListener implements ProductNodeListener {
@@ -459,7 +357,7 @@ public class SingleOperatorDialog extends SingleTargetProductDialog {
                 productName = currentProduct.getName();
             }
             final TargetProductSelectorModel targetProductSelectorModel = getTargetProductSelector().getModel();
-            targetProductSelectorModel.setProductName(productName + getTargetProductNameSuffix());
+            targetProductSelectorModel.setProductName(OperatorUIUtils.toValidFileName(productName + getTargetProductNameSuffix()));
         }
 
         private void handleProductNodeEvent() {

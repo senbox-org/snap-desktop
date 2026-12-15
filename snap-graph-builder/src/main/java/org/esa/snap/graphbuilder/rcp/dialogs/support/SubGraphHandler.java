@@ -22,133 +22,164 @@ import org.esa.snap.core.gpf.graph.GraphIO;
 import org.esa.snap.core.gpf.graph.Node;
 import org.esa.snap.core.gpf.graph.NodeSource;
 
-import java.io.FileReader;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Replaces SubGraphOp with operators from the sub-graph
+ * Replaces SubGraphOp with operators from the sub-graph.
+ * The rewrite is temporary: {@link GraphExecuter} restores the original structure with a {@link GraphSnapshot}.
  */
 class SubGraphHandler {
 
     private final Graph graph;
     private final GraphNodeList graphNodeList;
-    private final GraphNode[] savedSubGraphList;
-    private Map<GraphNode, GraphNode[]> subGraphNodesToRemoveMap = new HashMap<>();
 
     SubGraphHandler(final Graph graph, final GraphNodeList graphNodeList) throws GraphException {
         this.graph = graph;
         this.graphNodeList = graphNodeList;
 
-        this.savedSubGraphList = replaceAllSubGraphs();
+        replaceAllSubGraphs();
     }
 
-    private GraphNode[] replaceAllSubGraphs() throws GraphException {
+    private void replaceAllSubGraphs() throws GraphException {
         final SubGraphData[] dataList = findSubGraphs("SubGraph");
-        final List<GraphNode> savedList = new ArrayList<>();
 
         for (SubGraphData data : dataList) {
             final GraphNode sourceNode = graphNodeList.findGraphNode(data.nodeID);
-            if (data.subGraph != null) {
+            if (sourceNode != null && data.subGraph != null) {
                 replaceSubGraph(sourceNode, data.subGraph);
-
                 removeNode(sourceNode);
-                savedList.add(sourceNode);
             }
         }
-        return savedList.toArray(new GraphNode[savedList.size()]);
     }
 
     private SubGraphData[] findSubGraphs(final String opName) throws GraphException {
-        try {
-            final List<SubGraphData> dataList = new ArrayList<>();
-            for (Node n : graph.getNodes()) {
-                if (n.getOperatorName().equalsIgnoreCase(opName)) {
-                    final SubGraphData data = new SubGraphData();
-                    data.nodeID = n.getId();
+        final List<SubGraphData> dataList = new ArrayList<>();
+        for (Node n : graph.getNodes()) {
+            if (n.getOperatorName().equalsIgnoreCase(opName)) {
+                final SubGraphData data = new SubGraphData();
+                data.nodeID = n.getId();
 
-                    final DomElement config = n.getConfiguration();
-                    final DomElement[] params = config.getChildren();
-                    for (DomElement p : params) {
-                        if (p.getName().equals("graphFile") && p.getValue() != null) {
-
-                            data.subGraph = GraphIO.read(new FileReader(p.getValue()));
-                            break;
+                final DomElement config = n.getConfiguration();
+                final DomElement[] params = config != null ? config.getChildren() : new DomElement[0];
+                for (DomElement p : params) {
+                    if ("graphFile".equals(p.getName()) && p.getValue() != null) {
+                        try (Reader reader = new InputStreamReader(Files.newInputStream(Paths.get(p.getValue().trim())),
+                                StandardCharsets.UTF_8)) {
+                            data.subGraph = GraphIO.read(reader);
+                        } catch (Exception e) {
+                            throw new GraphException("Unable to read sub-graph " + p.getValue() + " of node " +
+                                    n.getId() + ": " + e.getMessage(), e);
                         }
+                        if (data.subGraph.getNodeCount() == 0) {
+                            throw new GraphException("Sub-graph " + p.getValue() + " of node " + n.getId() + " is empty");
+                        }
+                        break;
                     }
-                    dataList.add(data);
                 }
+                dataList.add(data);
             }
-            return dataList.toArray(new SubGraphData[dataList.size()]);
-        } catch (Exception e) {
-            throw new GraphException(e.getMessage(), e);
         }
+        return dataList.toArray(new SubGraphData[0]);
     }
 
-    void restore() {
-        for (GraphNode savedNode : savedSubGraphList) {
+    private void replaceSubGraph(final GraphNode subGraphOpNode, final Graph subGraph) throws GraphException {
 
-            final GraphNode[] nodesToRemove = subGraphNodesToRemoveMap.get(savedNode);
-            for (GraphNode n : nodesToRemove) {
-                final GraphNode[] connectedNodes = graphNodeList.findConnectedNodes(n);
-                for (GraphNode node : connectedNodes) {
-                    node.connectOperatorSource(savedNode.getID());
-                    final String name = node.getSourceName(n.getID());
-                    node.setSourceName(name, savedNode.getNode().getId());
-                }
-
-                removeNode(n);
-            }
-
-            graphNodeList.add(savedNode);
-            graph.addNode(savedNode.getNode());
-        }
-    }
-
-    private void replaceSubGraph(final GraphNode subGraphOpNode, final Graph subGraph) {
-
-        final List<GraphNode> toRemove = new ArrayList<>();
         final Node[] nodes = subGraph.getNodes();
-        final Node firstNode = nodes[0];
-        final Node lastNode = nodes[nodes.length - 1];
+        final Node entryNode = findEntryNode(nodes);
+        final Node exitNode = findExitNode(nodes);
         final GraphNode[] connectedNodes = graphNodeList.findConnectedNodes(subGraphOpNode);
 
         final NodeSource[] sources = subGraphOpNode.getNode().getSources();
-        for (NodeSource source : sources) {
+        // a sub-graph without external sources (e.g. it contains its own reader) is inlined once
+        final NodeSource[] chains = sources.length > 0 ? sources : new NodeSource[]{null};
+        for (NodeSource source : chains) {
+            final String prefix = (source != null ? source.getSourceNodeId() : subGraphOpNode.getID());
 
             final Map<String, Node> subGraphNodeMap = new HashMap<>();
             for (Node subNode : nodes) {
-                final Node newNode = new Node(source.getSourceNodeId() + subNode.getId(), subNode.getOperatorName());
+                final Node newNode = new Node(prefix + subNode.getId(), subNode.getOperatorName());
                 subGraphNodeMap.put(subNode.getId(), newNode);
-                newNode.setConfiguration(subNode.getConfiguration());
-
+            }
+            for (Node subNode : nodes) {
+                final Node newNode = subGraphNodeMap.get(subNode.getId());
+                if (subNode.getConfiguration() != null) {
+                    newNode.setConfiguration(GraphNode.copyOf(subNode.getConfiguration()));
+                }
                 graph.addNode(newNode);
-                GraphNode newGraphNode = new GraphNode(newNode);
+                final GraphNode newGraphNode = new GraphNode(newNode);
                 graphNodeList.add(newGraphNode);
-                toRemove.add(newGraphNode);
 
                 for (NodeSource ns : subNode.getSources()) {
-                    Node src = subGraphNodeMap.get(ns.getSourceNodeId());
+                    final Node src = subGraphNodeMap.get(ns.getSourceNodeId());
                     if (src != null) {
-                        newGraphNode.connectOperatorSource(src.getId());
+                        newNode.addSource(new NodeSource(ns.getName(), src.getId()));
                     }
                 }
 
-                if (subNode == firstNode) {
-                    newNode.addSource(source);
-                } else if (subNode == lastNode) {
-                    // switch connections
+                if (subNode == entryNode && source != null) {
+                    newNode.addSource(new NodeSource(source.getName(), source.getSourceNodeId()));
+                }
+                if (subNode == exitNode) {
+                    // insert at the position of the sub-graph node, keeping the source order of each consumer
                     for (GraphNode node : connectedNodes) {
-                        node.connectOperatorSource(newNode.getId());
-                        final String name = node.getSourceName(subGraphOpNode.getID());
-                        node.setSourceName(name, newNode.getId());
+                        node.insertOperatorSourceBefore(subGraphOpNode.getID(), newNode.getId());
                     }
                 }
             }
         }
-        subGraphNodesToRemoveMap.put(subGraphOpNode, toRemove.toArray(new GraphNode[toRemove.size()]));
+    }
+
+    /**
+     * The entry is the first node with no source inside the sub-graph.
+     */
+    private static Node findEntryNode(final Node[] nodes) throws GraphException {
+        for (Node n : nodes) {
+            if (countInternalSources(n, nodes) == 0) {
+                return n;
+            }
+        }
+        throw new GraphException("Sub-graph has no entry node (cycle?)");
+    }
+
+    /**
+     * The exit is the last node that no other node of the sub-graph uses as source.
+     */
+    private static Node findExitNode(final Node[] nodes) throws GraphException {
+        for (int i = nodes.length - 1; i >= 0; i--) {
+            final Node n = nodes[i];
+            boolean used = false;
+            for (Node other : nodes) {
+                for (NodeSource ns : other.getSources()) {
+                    if (ns.getSourceNodeId().equalsIgnoreCase(n.getId())) {
+                        used = true;
+                    }
+                }
+            }
+            if (!used) {
+                return n;
+            }
+        }
+        throw new GraphException("Sub-graph has no exit node (cycle?)");
+    }
+
+    private static int countInternalSources(final Node n, final Node[] nodes) {
+        int cnt = 0;
+        for (NodeSource ns : n.getSources()) {
+            for (Node other : nodes) {
+                if (other.getId().equalsIgnoreCase(ns.getSourceNodeId())) {
+                    ++cnt;
+                }
+            }
+        }
+        return cnt;
     }
 
     private void removeNode(final GraphNode node) {

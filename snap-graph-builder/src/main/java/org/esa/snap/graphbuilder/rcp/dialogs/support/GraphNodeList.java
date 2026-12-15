@@ -21,8 +21,15 @@ import org.esa.snap.core.gpf.graph.GraphException;
 import org.esa.snap.core.gpf.graph.GraphNodeUpdater;
 import org.esa.snap.core.gpf.graph.NodeContext;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Keeps track of GraphNodes
@@ -52,9 +59,21 @@ public class GraphNodeList {
         nodeList.remove(node);
     }
 
+    /**
+     * Moves the node to the end of the list without touching any connection.
+     */
+    void moveToEnd(final GraphNode node) {
+        if (nodeList.remove(node)) {
+            nodeList.add(node);
+        }
+    }
+
+    /**
+     * Finds a node by id. Ids are compared case-insensitively, as in {@link org.esa.snap.core.gpf.graph.Graph}.
+     */
     public GraphNode findGraphNode(String id) {
         for (GraphNode n : nodeList) {
-            if (n.getID().equals(id)) {
+            if (n.getID().equalsIgnoreCase(id)) {
                 return n;
             }
         }
@@ -89,26 +108,93 @@ public class GraphNodeList {
                     return false;
             }
         }
-        return nodesWithoutSources != nodeList.size();
+        return nodesWithoutSources != nodeList.size() && findCycle() == null;
+    }
+
+    /**
+     * Returns the ids of a cycle in the source graph (first id repeated at the end), or null if the graph is acyclic.
+     * Sources referring to nodes that are not in the list are ignored.
+     */
+    List<String> findCycle() {
+        final Map<GraphNode, Integer> state = new HashMap<>();   // 1 = on stack, 2 = done
+        for (GraphNode n : nodeList) {
+            final Deque<GraphNode> path = new ArrayDeque<>();
+            final List<String> cycle = findCycle(n, state, path);
+            if (cycle != null) {
+                return cycle;
+            }
+        }
+        return null;
+    }
+
+    private List<String> findCycle(final GraphNode n, final Map<GraphNode, Integer> state, final Deque<GraphNode> path) {
+        final Integer s = state.get(n);
+        if (s != null && s == 2) {
+            return null;
+        }
+        if (s != null && s == 1) {
+            final List<String> cycle = new ArrayList<>();
+            boolean inCycle = false;
+            for (Iterator<GraphNode> it = path.descendingIterator(); it.hasNext(); ) {
+                final GraphNode p = it.next();
+                if (p == n) {
+                    inCycle = true;
+                }
+                if (inCycle) {
+                    cycle.add(p.getID());
+                }
+            }
+            cycle.add(n.getID());
+            return cycle;
+        }
+        state.put(n, 1);
+        path.push(n);
+        for (String srcId : n.getSources()) {
+            final GraphNode src = findGraphNode(srcId);
+            if (src != null) {
+                final List<String> cycle = findCycle(src, state, path);
+                if (cycle != null) {
+                    return cycle;
+                }
+            }
+        }
+        path.pop();
+        state.put(n, 2);
+        return null;
+    }
+
+    /**
+     * True if connecting source as a source of target would create a cycle (or a self loop).
+     */
+    boolean wouldCreateCycle(final GraphNode target, final GraphNode source) {
+        if (target == source) {
+            return true;
+        }
+        // a cycle appears if target is already (transitively) a source of source
+        final Set<GraphNode> visited = new HashSet<>();
+        final Deque<GraphNode> stack = new ArrayDeque<>();
+        stack.push(source);
+        while (!stack.isEmpty()) {
+            final GraphNode n = stack.pop();
+            if (n == target) {
+                return true;
+            }
+            if (visited.add(n)) {
+                for (String srcId : n.getSources()) {
+                    final GraphNode src = findGraphNode(srcId);
+                    if (src != null) {
+                        stack.push(src);
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     void assignParameters(final XppDom presentationXML) throws GraphException {
         for (GraphNode n : nodeList) {
-            if (n.getOperatorUI() != null) {
-                n.assignParameters(presentationXML);
-            }
-        }
-    }
-
-    void updateGraphNodes(final GraphContext graphContext) throws GraphException {
-        if (graphContext != null) {
-            for (GraphNode node : nodeList) {
-                final NodeContext context = graphContext.getNodeContext(node.getNode());
-                if(context.getOperator() != null) {
-                    node.setSourceProducts(context.getSourceProducts());
-                }
-                node.updateParameters();
-            }
+            // nodes without a UI keep their parameters but still need their display position saved
+            n.assignParameters(presentationXML);
         }
     }
 
@@ -149,10 +235,13 @@ public class GraphNodeList {
         return connectedNodes.toArray(new GraphNode[connectedNodes.size()]);
     }
 
+    /**
+     * Makes every node that uses oldNode as a source use newNodeID instead, at the same source position.
+     */
     void switchConnections(final GraphNode oldNode, final String newNodeID) {
         final GraphNode[] connectedNodes = findConnectedNodes(oldNode);
         for (GraphNode node : connectedNodes) {
-            node.connectOperatorSource(newNodeID);
+            node.replaceOperatorSource(oldNode.getID(), newNodeID);
         }
     }
 }

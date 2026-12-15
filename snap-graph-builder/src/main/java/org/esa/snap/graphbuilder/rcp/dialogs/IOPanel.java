@@ -103,7 +103,7 @@ public class IOPanel {
     }
 
     void releaseProducts() {
-        if (!useSourceSelector) {
+        if (useSourceSelector) {
             for (SourceProductSelector sourceProductSelector : sourceProductSelectorList) {
                 sourceProductSelector.releaseProducts();
             }

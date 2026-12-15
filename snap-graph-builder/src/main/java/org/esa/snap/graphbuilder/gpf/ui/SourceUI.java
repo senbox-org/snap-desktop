@@ -27,6 +27,7 @@ import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.gpf.ui.SourceProductSelector;
 import org.esa.snap.core.metadata.MetadataInspector;
 import org.esa.snap.core.util.GeoUtils;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUtils;
 import org.esa.snap.core.util.math.MathUtils;
 import org.esa.snap.engine_utilities.gpf.CommonReaders;
@@ -34,6 +35,7 @@ import org.esa.snap.rcp.SnapApp;
 import org.esa.snap.ui.AppContext;
 import org.esa.snap.ui.loading.SwingUtils;
 import org.esa.snap.ui.product.ProductSubsetByPolygonUiComponents;
+import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.Geometry;
 
 import javax.swing.*;
@@ -47,6 +49,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
 
 
 /**
@@ -67,6 +70,11 @@ public class SourceUI extends BaseOperatorUI {
     private static final String COPY_METADATA_PARAMETER = "copyMetadata";
     private static final String ANY_FORMAT = "Any Format";
     private boolean isInitialized = false;
+    private boolean initializing = false;
+    // input file of the graph that does not exist (moved/deleted); kept until the user selects another product
+    private File missingFile = null;
+    // polygon region loaded from the graph, kept while the user does not load another vector file
+    private Object loadedPolygonRegion = null;
     private final JList bandList = new JList();
     private final JList maskList = new JList();
     SourceProductSelector sourceProductSelector = null;
@@ -99,7 +107,7 @@ public class SourceUI extends BaseOperatorUI {
             ProductReaderPlugIn reader = allReaderPlugIns.next();
             String[] formatNames = reader.getFormatNames();
             for (String formatName : formatNames) {
-                if (file == null || reader.getDecodeQualification(file) != DecodeQualification.UNABLE &&
+                if ((file == null || reader.getDecodeQualification(file) != DecodeQualification.UNABLE) &&
                         !formatNameList.contains(formatName)) {
                     formatNameList.add(formatName);
                 }
@@ -129,38 +137,143 @@ public class SourceUI extends BaseOperatorUI {
         return new JScrollPane(panel);
     }
 
+    /**
+     * Refills the format combo with the formats able to read the file, keeping the current selection.
+     */
     private void updateFormatNamesCombo(final File file) {
         if (file == null) {
             return;
         }
+        final Object selected = formatNameComboBox.getSelectedItem();
         final List<String> formatNameList = getFormatsForFile(file);
 
         formatNameComboBox.removeAllItems();
         for (String format : formatNameList) {
             formatNameComboBox.addItem(format);
         }
+        if (selected != null) {
+            selectFormat(selected.toString());
+        }
     }
 
+    private void selectFormat(final String format) {
+        boolean found = false;
+        for (int i = 0; i < formatNameComboBox.getItemCount(); i++) {
+            if (format.equals(formatNameComboBox.getItemAt(i))) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            // keep a format from the graph even if it is not offered for the current file
+            formatNameComboBox.addItem(format);
+        }
+        formatNameComboBox.setSelectedItem(format);
+    }
+
+    /**
+     * Restores the UI from the parameters, once: input product, format and all advanced options.
+     */
     @Override
     public void initParameters() {
         if (isInitialized) {
             return;
         }
         assert (paramMap != null);
-        final Object fileValue = paramMap.get(FILE_PARAMETER);
-        if (fileValue != null) {
-            final File file = (File) fileValue;
-            if (file.isFile()) {
-                setSelectedAsInitialProduct(file, fileValue);
+        isInitialized = true;   // set first: setSourceProducts() below calls initParameters() again
+        initializing = true;
+        try {
+            final Object fileValue = paramMap.get(FILE_PARAMETER);
+            if (fileValue != null) {
+                final File file = fileValue instanceof File ? (File) fileValue : new File(fileValue.toString());
+                if (file.exists()) {
+                    setSelectedAsInitialProduct(file);
+                } else {
+                    missingFile = file;
+                }
+            }
+            final Object formatValue = paramMap.get(FORMAT_PARAMETER);
+            if (formatValue != null) {
+                selectFormat(formatValue.toString());
+            } else {
+                formatNameComboBox.setSelectedItem(ANY_FORMAT);
+            }
+            restoreAdvancedOptions();
+        } finally {
+            initializing = false;
+        }
+    }
+
+    private void restoreAdvancedOptions() {
+        final Object useAdvanced = paramMap.get(USE_ADVANCED_OPTIONS_PARAMETER);
+        if (Boolean.TRUE.equals(useAdvanced) || "true".equals(String.valueOf(useAdvanced))) {
+            advancedOptionsPanel.setVisible(true);
+            advancedOptionsBtn.setText("Without Advanced options");
+        }
+        final Object copyMeta = paramMap.get(COPY_METADATA_PARAMETER);
+        if (copyMeta != null) {
+            copyMetadata.setSelected(Boolean.parseBoolean(String.valueOf(copyMeta)));
+        }
+
+        final Product prod = sourceProductSelector != null ? sourceProductSelector.getSelectedProduct() : null;
+        if (prod != null) {
+            setSourceProducts(new Product[]{prod});
+            OperatorUIUtils.initParamList(bandList, getBandNames(), (Object[]) paramMap.get(BAND_LIST_PARAMETER));
+            OperatorUIUtils.initParamList(maskList, getGeometries(), (Object[]) paramMap.get(MASK_LIST_PARAMETER));
+        }
+
+        final Object pixelRegion = paramMap.get(PIXEL_REGION_PARAMETER);
+        final Object geometryRegion = paramMap.get(GEOMETRY_REGION_PARAMETER);
+        final Object polygonRegion = paramMap.get(POLYGON_REGION_PARAMETER);
+        if (polygonRegion != null) {
+            loadedPolygonRegion = polygonRegion;
+            selectRegionType(vectorFileRadio);
+        } else if (geometryRegion instanceof Geometry) {
+            final Envelope env = ((Geometry) geometryRegion).getEnvelopeInternal();
+            updatingUI.set(true);
+            try {
+                geoCoordNorthLatSpinner.setValue(MathUtils.crop(env.getMaxY(), -90.0, 90.0));
+                geoCoordSouthLatSpinner.setValue(MathUtils.crop(env.getMinY(), -90.0, 90.0));
+                geoCoordWestLongSpinner.setValue(MathUtils.crop(env.getMinX(), -180.0, 180.0));
+                geoCoordEastLongSpinner.setValue(MathUtils.crop(env.getMaxX(), -180.0, 180.0));
+            } finally {
+                updatingUI.set(false);
+            }
+            selectRegionType(geoCoordRadio);
+            if (prod != null) {
+                geoCodingChange();
+            }
+        } else if (pixelRegion instanceof Rectangle) {
+            final Rectangle r = (Rectangle) pixelRegion;
+            updatingUI.set(true);
+            try {
+                pixelCoordXSpinner.setValue(Math.max(0, r.x));
+                pixelCoordYSpinner.setValue(Math.max(0, r.y));
+                pixelCoordWidthSpinner.setValue(Math.max(0, r.width));
+                pixelCoordHeightSpinner.setValue(Math.max(0, r.height));
+            } finally {
+                updatingUI.set(false);
+            }
+            selectRegionType(pixelCoordRadio);
+            if (prod != null) {
+                pixelPanelChanged();
+                syncLatLonWithXYParams();
             }
         }
-        final Object formatValue = paramMap.get(FORMAT_PARAMETER);
-        if (formatValue != null) {
-            formatNameComboBox.setSelectedItem(formatValue);
-        } else {
-            formatNameComboBox.setSelectedItem(ANY_FORMAT);
+    }
+
+    private void selectRegionType(final JRadioButton radio) {
+        radio.setSelected(true);
+        pixelPanel.setVisible(radio == pixelCoordRadio);
+        geoPanel.setVisible(radio == geoCoordRadio);
+        vectorFilePanel.setVisible(radio == vectorFileRadio);
+    }
+
+    @Override
+    public void dispose() {
+        if (sourceProductSelector != null) {
+            sourceProductSelector.releaseProducts();
         }
-        isInitialized = true;
     }
 
     @Override
@@ -170,7 +283,7 @@ public class SourceUI extends BaseOperatorUI {
         }
     }
 
-    private void setSelectedAsInitialProduct(File file, Object fileValue) {
+    private void setSelectedAsInitialProduct(File file) {
         try {
             Product srcProduct = null;
             // check if product is already opened
@@ -183,18 +296,28 @@ public class SourceUI extends BaseOperatorUI {
             }
             if (srcProduct == null) {
                 srcProduct = CommonReaders.readProduct(file);
+                if (srcProduct == null) {
+                    missingFile = file;     // no reader: reported by validateParameters
+                    return;
+                }
                 SnapApp.getDefault().getProductManager().addProduct(srcProduct);
             }
-            if (sourceProductSelector.getSelectedProduct() == null || sourceProductSelector.getSelectedProduct().getFileLocation() != fileValue) {
+            if (sourceProductSelector.getSelectedProduct() == null ||
+                    !file.equals(sourceProductSelector.getSelectedProduct().getFileLocation())) {
                 sourceProductSelector.setSelectedProduct(srcProduct);
             }
         } catch (IOException e) {
-            // do nothing
+            SystemUtils.LOG.log(Level.WARNING, "Unable to read " + file, e);
+            missingFile = file;
         }
     }
 
     @Override
     public UIValidation validateParameters() {
+        if (missingFile != null) {
+            return new UIValidation(UIValidation.State.ERROR, "Source product " + missingFile.getPath() +
+                    " does not exist or cannot be read. Please select the source product.");
+        }
         if (sourceProductSelector != null && sourceProductSelector.getSelectedProduct() == null) {
             return new UIValidation(UIValidation.State.ERROR, "Source product not selected");
         }
@@ -203,13 +326,18 @@ public class SourceUI extends BaseOperatorUI {
 
     @Override
     public void updateParameters() {
+        if (pixelCoordXSpinner == null) {
+            return;     // UI not created yet
+        }
         boolean runValidate = false;
-        if (sourceProductSelector != null) {
+        if (sourceProductSelector != null && missingFile == null) {
             final Product prod = sourceProductSelector.getSelectedProduct();
             if (prod != null && prod.getFileLocation() != null) {
-                File currentProductFileLocation = (File) paramMap.get(FILE_PARAMETER);
+                final Object current = paramMap.get(FILE_PARAMETER);
+                final File currentProductFileLocation = current instanceof File ? (File) current : null;
                 paramMap.put(FILE_PARAMETER, prod.getFileLocation());
-                if (currentProductFileLocation == null || currentProductFileLocation != prod.getFileLocation()) {
+                if (currentProductFileLocation == null || !currentProductFileLocation.equals(prod.getFileLocation()) ||
+                        !hasSourceProducts()) {
                     // sourceProducts from BaseOperatorUI should be populated in order to be able to later obtain getBandNames(), getGeometries(),
                     // therefore calling setSourceProduct(prod); would not be enough, setSourceProducts() is needed
                     setSourceProducts(new Product[]{prod});
@@ -240,7 +368,8 @@ public class SourceUI extends BaseOperatorUI {
             paramMap.put(GEOMETRY_REGION_PARAMETER, getGeometry());
         }
         if (vectorFileRadio.isSelected()) {
-            paramMap.put(POLYGON_REGION_PARAMETER, getPolygon());
+            final Object polygon = getPolygon();
+            paramMap.put(POLYGON_REGION_PARAMETER, polygon != null ? polygon : loadedPolygonRegion);
         }
         paramMap.put(COPY_METADATA_PARAMETER, copyMetadata.isSelected());
 
@@ -255,8 +384,9 @@ public class SourceUI extends BaseOperatorUI {
 
             final Product prod = sourceProductSelector.getSelectedProduct();
             if (prod != null && prod.getFileLocation() != null) {
-                File currentProductFileLocation = (File) paramMap.get(FILE_PARAMETER);
-                if (currentProductFileLocation == null || currentProductFileLocation != prod.getFileLocation()) {
+                final Object current = paramMap.get(FILE_PARAMETER);
+                final File currentProductFileLocation = current instanceof File ? (File) current : null;
+                if (currentProductFileLocation == null || !currentProductFileLocation.equals(prod.getFileLocation())) {
                     // for same types of products (with identical band names) the selected bands/masks are kept, therefore clear the selection when input product changes
                     bandList.clearSelection();
                     maskList.clearSelection();
@@ -279,6 +409,7 @@ public class SourceUI extends BaseOperatorUI {
                     syncLatLonWithXYParams();
                     // reset subset polygon
                     resetProductSubsetByPolygon(prod);
+                    loadedPolygonRegion = null;
                 }
             }
         }
@@ -499,66 +630,36 @@ public class SourceUI extends BaseOperatorUI {
         }
     }
 
+    private Product getSelectedProduct() {
+        return sourceProductSelector != null ? sourceProductSelector.getSelectedProduct() : null;
+    }
+
+    /**
+     * Clamps the pixel region to the product: 0 <= x < width, 1 <= w <= width - x (same for y/h).
+     */
+    static Rectangle clampRegion(int x1, int y1, int w, int h, final int productWidth, final int productHeight) {
+        x1 = Math.max(0, Math.min(x1, productWidth - 1));
+        y1 = Math.max(0, Math.min(y1, productHeight - 1));
+        w = Math.max(1, Math.min(w, productWidth - x1));
+        h = Math.max(1, Math.min(h, productHeight - y1));
+        return new Rectangle(x1, y1, w, h);
+    }
+
     private void pixelPanelChanged() {
-        int productWidth = 0;
-        int productHeight = 0;
-        if (sourceProductSelector != null) {
-            final Product prod = sourceProductSelector.getSelectedProduct();
-            productWidth = prod.getSceneRasterWidth();
-            productHeight = prod.getSceneRasterHeight();
+        final Product prod = getSelectedProduct();
+        if (prod == null) {
+            return;
         }
+        final Rectangle r = clampRegion(((Number) pixelCoordXSpinner.getValue()).intValue(),
+                                        ((Number) pixelCoordYSpinner.getValue()).intValue(),
+                                        ((Number) pixelCoordWidthSpinner.getValue()).intValue(),
+                                        ((Number) pixelCoordHeightSpinner.getValue()).intValue(),
+                                        prod.getSceneRasterWidth(), prod.getSceneRasterHeight());
 
-        int x1 = ((Number) pixelCoordXSpinner.getValue()).intValue();
-        int y1 = ((Number) pixelCoordYSpinner.getValue()).intValue();
-        int w = ((Number) pixelCoordWidthSpinner.getValue()).intValue();
-        int h = ((Number) pixelCoordHeightSpinner.getValue()).intValue();
-
-        if (x1 < 0) {
-            x1 = 0;
-        }
-        if (x1 > productWidth - 2) {
-            x1 = productWidth - 2;
-        }
-        if (y1 < 0) {
-            y1 = 0;
-        }
-        if (y1 > productHeight - 2) {
-            y1 = productHeight - 2;
-        }
-
-        if (w > productWidth) {
-            w = productWidth;
-        }
-        if (x1 + w > productWidth) {
-            if ((w - x1) >= 2) {
-                w = w - x1;
-            } else {
-                w = productWidth - x1;
-            }
-        }
-
-        if (h > productHeight) {
-            h = productHeight;
-        }
-        if (y1 + h > productHeight) {
-            if (h - y1 >= 2) {
-                h = h - y1;
-            } else {
-                h = productHeight - y1;
-            }
-
-        }
-
-        //reset fields values when the user writes wrong values
-        pixelCoordXSpinner.setValue(0);
-        pixelCoordYSpinner.setValue(0);
-        pixelCoordWidthSpinner.setValue(w);
-        pixelCoordHeightSpinner.setValue(h);
-
-        pixelCoordXSpinner.setValue(x1);
-        pixelCoordYSpinner.setValue(y1);
-        pixelCoordWidthSpinner.setValue(w);
-        pixelCoordHeightSpinner.setValue(h);
+        pixelCoordXSpinner.setValue(r.x);
+        pixelCoordYSpinner.setValue(r.y);
+        pixelCoordWidthSpinner.setValue(r.width);
+        pixelCoordHeightSpinner.setValue(r.height);
     }
 
     private void geoCodingChange() {
@@ -571,11 +672,8 @@ public class SourceUI extends BaseOperatorUI {
     }
 
     private void syncLatLonWithXYParams() {
-        GeoCoding geoCoding = null;
-        if (sourceProductSelector != null) {
-            final Product prod = sourceProductSelector.getSelectedProduct();
-            geoCoding = prod.getSceneGeoCoding();
-        }
+        final Product selected = getSelectedProduct();
+        final GeoCoding geoCoding = selected != null ? selected.getSceneGeoCoding() : null;
         if (geoCoding != null) {
             final PixelPos pixelPos1 = new PixelPos((Integer) pixelCoordXSpinner.getValue(), (Integer) pixelCoordYSpinner.getValue());
             int paramX2 = (Integer) pixelCoordWidthSpinner.getValue() + (Integer) pixelCoordXSpinner.getValue() - 1;
@@ -603,48 +701,52 @@ public class SourceUI extends BaseOperatorUI {
         }
     }
 
-    private void updateXYParams(GeoPos geoPos1, GeoPos geoPos2) {
-        GeoCoding geoCoding = null;
-        int productWidth = 0;
-        int productHeight = 0;
-        if (sourceProductSelector != null) {
-            final Product prod = sourceProductSelector.getSelectedProduct();
-            geoCoding = prod.getSceneGeoCoding();
-            productWidth = prod.getSceneRasterWidth();
-            productHeight = prod.getSceneRasterHeight();
+    /**
+     * Converts a geographic box to the pixel region it covers, clipped to the product; null if it does not
+     * intersect the product or the product has no geo-coding.
+     */
+    private Rectangle geoBoxToPixelRegion(GeoPos geoPos1, GeoPos geoPos2, boolean invalidAsProductCorner) {
+        final Product prod = getSelectedProduct();
+        if (prod == null || prod.getSceneGeoCoding() == null) {
+            return null;
         }
-        if (geoCoding != null) {
-            final PixelPos pixelPos1 = geoCoding.getPixelPos(geoPos1, null);
+        final GeoCoding geoCoding = prod.getSceneGeoCoding();
+        final int productWidth = prod.getSceneRasterWidth();
+        final int productHeight = prod.getSceneRasterHeight();
+        final PixelPos pixelPos1 = geoCoding.getPixelPos(geoPos1, null);
+        final PixelPos pixelPos2 = geoCoding.getPixelPos(geoPos2, null);
+        if (!pixelPos1.isValid() || !pixelPos2.isValid()) {
+            if (!invalidAsProductCorner) {
+                return null;
+            }
             if (!pixelPos1.isValid()) {
                 pixelPos1.setLocation(0, 0);
             }
-            final PixelPos pixelPos2 = geoCoding.getPixelPos(geoPos2, null);
             if (!pixelPos2.isValid()) {
                 pixelPos2.setLocation(productWidth, productHeight);
             }
+        }
 
-            final Rectangle.Float region = new Rectangle.Float();
-            region.setFrameFromDiagonal(pixelPos1.x, pixelPos1.y, pixelPos2.x, pixelPos2.y);
-            final Rectangle.Float productBounds;
+        final Rectangle.Float region = new Rectangle.Float();
+        region.setFrameFromDiagonal(pixelPos1.x, pixelPos1.y, pixelPos2.x, pixelPos2.y);
+        final Rectangle2D finalRegion = new Rectangle.Float(0, 0, productWidth, productHeight).createIntersection(region);
+        if (finalRegion.isEmpty()) {
+            return null;
+        }
+        final int x0 = (int) Math.floor(finalRegion.getMinX());
+        final int y0 = (int) Math.floor(finalRegion.getMinY());
+        final int x1 = (int) Math.ceil(finalRegion.getMaxX());
+        final int y1 = (int) Math.ceil(finalRegion.getMaxY());
+        return clampRegion(x0, y0, x1 - x0, y1 - y0, productWidth, productHeight);
+    }
 
-            productBounds = new Rectangle.Float(0, 0, productWidth, productHeight);
-
-            Rectangle2D finalRegion = productBounds.createIntersection(region);
-
-            if (isValueInNumericSpinnerRange(pixelCoordXSpinner, (int) finalRegion.getMinX())) {
-                pixelCoordXSpinner.setValue((int) finalRegion.getMinX());
-            }
-            if (isValueInNumericSpinnerRange(pixelCoordYSpinner, (int) finalRegion.getMinY())) {
-                pixelCoordYSpinner.setValue((int) finalRegion.getMinY());
-            }
-            int width = (int) (finalRegion.getMaxX() - finalRegion.getMinX()) + 1;
-            int height = (int) (finalRegion.getMaxY() - finalRegion.getMinY()) + 1;
-            if (isValueInNumericSpinnerRange(pixelCoordWidthSpinner, width)) {
-                pixelCoordWidthSpinner.setValue(width);
-            }
-            if (isValueInNumericSpinnerRange(pixelCoordHeightSpinner, height)) {
-                pixelCoordHeightSpinner.setValue(height);
-            }
+    private void updateXYParams(GeoPos geoPos1, GeoPos geoPos2) {
+        final Rectangle r = geoBoxToPixelRegion(geoPos1, geoPos2, true);
+        if (r != null) {
+            pixelCoordXSpinner.setValue(r.x);
+            pixelCoordYSpinner.setValue(r.y);
+            pixelCoordWidthSpinner.setValue(r.width);
+            pixelCoordHeightSpinner.setValue(r.height);
         }
     }
 
@@ -655,29 +757,17 @@ public class SourceUI extends BaseOperatorUI {
     }
 
     private Geometry getGeometry() {
-        GeoCoding geoCoding = null;
-        int productWidth = 0;
-        int productHeight = 0;
-        if (sourceProductSelector != null) {
-            final Product prod = sourceProductSelector.getSelectedProduct();
-            geoCoding = prod.getSceneGeoCoding();
-            productWidth = prod.getSceneRasterWidth();
-            productHeight = prod.getSceneRasterHeight();
+        final Product prod = getSelectedProduct();
+        if (prod == null || prod.getSceneGeoCoding() == null) {
+            return null;
         }
-        if (geoCoding != null) {
-            final GeoPos geoPos1 = new GeoPos((Double) geoCoordNorthLatSpinner.getValue(), (Double) geoCoordWestLongSpinner.getValue());
-            final GeoPos geoPos2 = new GeoPos((Double) geoCoordSouthLatSpinner.getValue(), (Double) geoCoordEastLongSpinner.getValue());
-            final PixelPos pixelPos1 = geoCoding.getPixelPos(geoPos1, null);
-            final PixelPos pixelPos2 = geoCoding.getPixelPos(geoPos2, null);
-
-            final Rectangle.Float region = new Rectangle.Float();
-            region.setFrameFromDiagonal(pixelPos1.x, pixelPos1.y, pixelPos2.x, pixelPos2.y);
-            final Rectangle.Float productBounds = new Rectangle.Float(0, 0, productWidth, productHeight);
-            Rectangle2D finalRegion = productBounds.createIntersection(region);
-            Rectangle bounds = new Rectangle((int) finalRegion.getMinX(), (int) finalRegion.getMinY(), (int) (finalRegion.getMaxX() - finalRegion.getMinX()) + 1, (int) (finalRegion.getMaxY() - finalRegion.getMinY()) + 1);
-            return GeoUtils.computeGeometryUsingPixelRegion(geoCoding, bounds);
+        final GeoPos geoPos1 = new GeoPos((Double) geoCoordNorthLatSpinner.getValue(), (Double) geoCoordWestLongSpinner.getValue());
+        final GeoPos geoPos2 = new GeoPos((Double) geoCoordSouthLatSpinner.getValue(), (Double) geoCoordEastLongSpinner.getValue());
+        final Rectangle bounds = geoBoxToPixelRegion(geoPos1, geoPos2, true);
+        if (bounds == null) {
+            return null;
         }
-        return null;
+        return GeoUtils.computeGeometryUsingPixelRegion(prod.getSceneGeoCoding(), bounds);
     }
 
     private org.locationtech.jts.geom.Polygon getPolygon() {
@@ -688,6 +778,9 @@ public class SourceUI extends BaseOperatorUI {
     }
 
     private void resetProductSubsetByPolygon(Product product){
+        if (product == null) {
+            return;
+        }
         final MetadataInspector.Metadata productMetadata = new MetadataInspector.Metadata(product.getSceneRasterWidth(), product.getSceneRasterHeight());
         productMetadata.setGeoCoding(product.getSceneGeoCoding());
         productSubsetByPolygonUiComponents.setTargetProductMetadata(productMetadata);
@@ -697,14 +790,21 @@ public class SourceUI extends BaseOperatorUI {
 
         public void selectionChanged(SelectionChangeEvent event) {
             final Object selected = event.getSelection().getSelectedValue();
+            if (!initializing && selected instanceof Product) {
+                // the user chose a product: the missing input of the graph is replaced deliberately
+                missingFile = null;
+            }
             if (selected instanceof Product) {
                 Product product = (Product) selected;
                 if (product.getFileLocation() != null) {
                     updateFormatNamesCombo(product.getFileLocation());
                 }
             }
-            updateAdvancedOptionsUIAtProductChange();
-            updateParameters();
+            if (!initializing) {
+                // during initParameters the UI is restored from the parameters, not the other way round
+                updateAdvancedOptionsUIAtProductChange();
+                updateParameters();
+            }
         }
 
         public void selectionContextChanged(SelectionChangeEvent event) {

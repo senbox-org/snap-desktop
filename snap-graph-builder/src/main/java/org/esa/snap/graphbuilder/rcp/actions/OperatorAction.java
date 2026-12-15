@@ -15,6 +15,7 @@
  */
 package org.esa.snap.graphbuilder.rcp.actions;
 
+import org.esa.snap.rcp.SnapApp;
 import org.esa.snap.core.gpf.ui.DefaultOperatorAction;
 import org.esa.snap.graphbuilder.rcp.dialogs.SingleOperatorDialog;
 import org.esa.snap.ui.ModelessDialog;
@@ -45,8 +46,6 @@ public class OperatorAction extends DefaultOperatorAction {
                                                                                 "dialogTitle", "targetProductNameSuffix",
                                                                                 "helpId", "icon"));
 
-    private ModelessDialog dialog;
-
     public static OperatorAction create(Map<String, Object> properties) {
         OperatorAction action = new OperatorAction();
         for (Map.Entry<String, Object> entry : properties.entrySet()) {
@@ -59,8 +58,14 @@ public class OperatorAction extends DefaultOperatorAction {
 
     @Override
     public void actionPerformed(ActionEvent event) {
-        ModelessDialog dialog = createOperatorDialog();
-        dialog.show();
+        try {
+            ModelessDialog dialog = createOperatorDialog();
+            if (dialog != null) {
+                dialog.show();
+            }
+        } catch (Exception e) {
+            SnapApp.getDefault().handleError("Unable to open " + getDialogTitle(), e);
+        }
     }
 
     public String getPropertyString(final String key) {

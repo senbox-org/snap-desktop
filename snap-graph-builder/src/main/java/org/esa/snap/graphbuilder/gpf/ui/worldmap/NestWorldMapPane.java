@@ -15,6 +15,9 @@
  */
 package org.esa.snap.graphbuilder.gpf.ui.worldmap;
 
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.awt.Shape;
 import com.bc.ceres.glayer.Layer;
 import com.bc.ceres.glayer.LayerContext;
 import com.bc.ceres.glayer.swing.LayerCanvas;
@@ -54,6 +57,9 @@ import java.util.List;
  * @author Marco Peters
  */
 public class NestWorldMapPane extends JPanel {
+
+    private static final Map<Product, GeneralPath[]> boundaryPathCache = new WeakHashMap<>();
+
 
     private LayerCanvas layerCanvas;
     private Layer worldMapLayer;
@@ -239,9 +245,29 @@ public class NestWorldMapPane extends JPanel {
     }
 
 
+    /**
+     * @return copies of the (cached) boundary paths of the product; callers may modify them
+     */
     public static GeneralPath[] getGeoBoundaryPaths(Product product) {
+        final GeneralPath[] cached = getCachedGeoBoundaryPaths(product);
+        final GeneralPath[] copies = new GeneralPath[cached.length];
+        for (int i = 0; i < cached.length; i++) {
+            copies[i] = (GeneralPath) cached[i].clone();
+        }
+        return copies;
+    }
+
+    private static GeneralPath[] getCachedGeoBoundaryPaths(Product product) {
         final int step = Math.max(16, (product.getSceneRasterWidth() + product.getSceneRasterHeight()) / 250);
-        return GeoUtils.createGeoBoundaryPaths(product, null, step);
+        // computing the boundary walks the geo-coding: cached per product (paths are never modified when drawn)
+        synchronized (boundaryPathCache) {
+            GeneralPath[] paths = boundaryPathCache.get(product);
+            if (paths == null) {
+                paths = GeoUtils.createGeoBoundaryPaths(product, null, step);
+                boundaryPathCache.put(product, paths);
+            }
+            return paths;
+        }
     }
 
     private PixelPos getProductCenter(final Product product) {
@@ -323,7 +349,7 @@ public class NestWorldMapPane extends JPanel {
                 viewToModelTransform.transform(e.getPoint(), selectionStart);
                 dataModel.setSelectionBoxStart(selectionStart.y, selectionStart.x);
                 dataModel.setSelectionBoxEnd(selectionStart.y, selectionStart.x);
-                layerCanvas.updateUI();
+                layerCanvas.repaint();
             } else {
                 p0 = e.getPoint();
             }
@@ -343,7 +369,7 @@ public class NestWorldMapPane extends JPanel {
                 final AffineTransform viewToModelTransform = layerCanvas.getViewport().getViewToModelTransform();
                 viewToModelTransform.transform(e.getPoint(), selectionEnd);
                 dataModel.setSelectionBoxEnd(selectionEnd.y, selectionEnd.x);
-                layerCanvas.updateUI();
+                layerCanvas.repaint();
             } else if (p0 != null) {
                 final double dx = p.x - p0.x;
                 final double dy = p.y - p0.y;
@@ -434,7 +460,7 @@ public class NestWorldMapPane extends JPanel {
                 return;
             }
 
-            GeneralPath[] boundaryPaths = getGeoBoundaryPaths(product);
+            GeneralPath[] boundaryPaths = getCachedGeoBoundaryPaths(product);
             final String text = String.valueOf(product.getRefNo());
             final PixelPos textCenter = getProductCenter(product);
             drawGeoBoundaryPath(g2d, boundaryPaths, fillColor, borderColor);
@@ -445,11 +471,11 @@ public class NestWorldMapPane extends JPanel {
                                          final Color fillColor, final Color borderColor) {
             final AffineTransform transform = layerCanvas.getViewport().getModelToViewTransform();
             for (GeneralPath boundaryPath : boundaryPaths) {
-                boundaryPath.transform(transform);
+                final Shape viewPath = transform.createTransformedShape(boundaryPath);
                 g2d.setColor(fillColor);
-                g2d.fill(boundaryPath);
+                g2d.fill(viewPath);
                 g2d.setColor(borderColor);
-                g2d.draw(boundaryPath);
+                g2d.draw(viewPath);
             }
         }
 
@@ -457,13 +483,13 @@ public class NestWorldMapPane extends JPanel {
                                      final boolean fill, final Color fillColor, final Color borderColor) {
             final AffineTransform transform = layerCanvas.getViewport().getModelToViewTransform();
             for (GeneralPath boundaryPath : boundaryPaths) {
-                boundaryPath.transform(transform);
+                final Shape viewPath = transform.createTransformedShape(boundaryPath);
                 if (fill) {
                     g2d.setColor(fillColor);
-                    g2d.fill(boundaryPath);
+                    g2d.fill(viewPath);
                 }
                 g2d.setColor(borderColor);
-                g2d.draw(boundaryPath);
+                g2d.draw(viewPath);
             }
         }
 

@@ -109,6 +109,14 @@ public abstract class WizardPanel extends JPanel {
     public void finish() {
     }
 
+    /**
+     * Releases the resources of the panel (listeners registered with the application, products it opened) and
+     * cancels processing it started. Called when the panel is replaced or the wizard is closed. Overrides should
+     * call super.dispose().
+     */
+    public void dispose() {
+    }
+
     protected static void showErrorMsg(String msg) {
         Dialogs.showError("Oops!", msg);
     }
@@ -174,6 +182,10 @@ public abstract class WizardPanel extends JPanel {
                 if (finishing) {
                     getOwner().dispose();
                 }
+            } else if (msg.equals(MSG.UPDATE)) {
+                // processing failed or was cancelled: the wizard stays open and can be used again
+                finishing = false;
+                getOwner().setProcessing(false);
             }
         }
 
@@ -193,7 +205,10 @@ public abstract class WizardPanel extends JPanel {
         public void notifyMSG(final BatchMSG msg, final File[] inputFileList, final File[] outputFileList) {
             if (msg.equals(BatchMSG.DONE)) {
                 targetFileList = outputFileList;
-                getOwner().updateState();
+                getOwner().setProcessing(false);
+                if (finishing) {
+                    getOwner().dispose();
+                }
             }
         }
 

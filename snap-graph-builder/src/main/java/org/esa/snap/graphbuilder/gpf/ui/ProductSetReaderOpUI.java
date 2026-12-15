@@ -44,39 +44,61 @@ public class ProductSetReaderOpUI extends BaseOperatorUI {
         return panel;
     }
 
+    private boolean tableLoaded = false;
+
+    /**
+     * Loads the table from the parameters once; afterwards the table is the authority (initParameters is called
+     * again on every graph initialisation).
+     */
     @Override
     public void initParameters() {
-        final String[] fList = (String[]) paramMap.get("fileList");
-        productSetTable.setFiles(fList);
+        if (tableLoaded) {
+            return;
+        }
+        final Object value = paramMap.get("fileList");
+        if (value instanceof Object[]) {
+            final Object[] items = (Object[]) value;
+            final String[] fList = new String[items.length];
+            for (int i = 0; i < items.length; i++) {
+                fList[i] = String.valueOf(items[i]).trim();
+            }
+            productSetTable.setFiles(fList);
+        }
+        tableLoaded = true;
     }
 
     @Override
     public void addSelectionChangeListener(SelectionChangeListener listener) {
-        panel.addSelectionChangeListener(listener);
+        if (panel != null) {
+            panel.addSelectionChangeListener(listener);
+        }
     }
 
     @Override
     public UIValidation validateParameters() {
+        if (panel != null && productSetTable.getFileList().length == 0) {
+            return new UIValidation(UIValidation.State.ERROR, "No products in the product set");
+        }
         return new UIValidation(UIValidation.State.OK, "");
     }
 
     @Override
     public void updateParameters() {
+        if (panel == null) {
+            return;     // UI not created: keep the parameters as loaded
+        }
 
+        // an empty table clears the list
         final File[] fileList = productSetTable.getFileList();
-        if (fileList.length == 0) return;
-
         final String[] fList = new String[fileList.length];
         for (int i = 0; i < fileList.length; ++i) {
-            if (fileList[i].getName().isEmpty())
-                fList[i] = "";
-            else
-                fList[i] = fileList[i].getAbsolutePath();
+            fList[i] = fileList[i].getAbsolutePath();
         }
         paramMap.put("fileList", fList);
     }
 
     public void setProductFileList(final File[] productFileList) {
         productSetTable.setFiles(productFileList);
+        tableLoaded = true;
     }
 }

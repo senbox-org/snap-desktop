@@ -16,6 +16,7 @@
 package org.esa.snap.graphbuilder.gpf.ui;
 
 import com.bc.ceres.binding.*;
+import com.bc.ceres.binding.dom.DefaultDomConverter;
 import com.bc.ceres.binding.dom.DomConverter;
 import com.bc.ceres.binding.dom.DomElement;
 import com.bc.ceres.binding.dom.XppDomElement;
@@ -28,9 +29,13 @@ import org.esa.snap.core.gpf.annotations.ParameterDescriptorFactory;
 import org.esa.snap.core.gpf.descriptor.OperatorDescriptor;
 import org.esa.snap.core.gpf.descriptor.PropertySetDescriptorFactory;
 import org.esa.snap.core.gpf.graph.GraphException;
+import org.esa.snap.core.util.SystemUtils;
+import org.esa.snap.core.util.converters.JtsGeometryConverter;
+import org.esa.snap.core.util.converters.RectangleConverter;
 import org.esa.snap.ui.AppContext;
 
 import javax.swing.*;
+import java.awt.Rectangle;
 import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -45,6 +50,12 @@ import java.util.Set;
  * Date: Feb 12, 2008
  */
 public abstract class BaseOperatorUI implements OperatorUI {
+
+    static {
+        // converters needed to write parameters of UIs without a property set (e.g. Read, Write)
+        JtsGeometryConverter.registerConverter();
+        ConverterRegistry.getInstance().setConverter(Rectangle.class, new RectangleConverter());
+    }
 
     protected PropertySet propertySet = null;
     protected Map<String, Object> paramMap = null;
@@ -145,6 +156,29 @@ public abstract class BaseOperatorUI implements OperatorUI {
         }
     }
 
+    /**
+     * Sets the declared default value of every parameter that has no value (e.g. parameters missing in a graph
+     * file written by an older version). Used by the generic UI so that the shown values are those the operator
+     * will use.
+     */
+    protected void applyDefaultsForMissingParameters() {
+        if (propertySet == null) {
+            return;
+        }
+        for (Property property : propertySet.getProperties()) {
+            final PropertyDescriptor descriptor = property.getDescriptor();
+            // primitive properties read 0/false from a missing map entry: test the map, not the value
+            final boolean missing = paramMap != null ? paramMap.get(descriptor.getName()) == null : property.getValue() == null;
+            if (missing && descriptor.getDefaultValue() != null) {
+                try {
+                    property.setValue(descriptor.getDefaultValue());
+                } catch (ValidationException e) {
+                    SystemUtils.LOG.warning("Invalid default value of " + descriptor.getName() + ": " + e.getMessage());
+                }
+            }
+        }
+    }
+
     public void setSourceProducts(final Product[] products) {
         if (sourceProducts == null || !Arrays.equals(sourceProducts, products)) {
             sourceProducts = products;
@@ -174,7 +208,8 @@ public abstract class BaseOperatorUI implements OperatorUI {
                     final DomElement childElement = parentElement.createChild(getElementName(p));
                     domConverter.convertValueToDom(p.getValue(), childElement);
                 } catch (ConversionException e) {
-                    e.printStackTrace();
+                    throw new GraphException(operatorName + ": unable to write parameter " + descriptor.getName() +
+                            ": " + e.getMessage(), e);
                 }
             } else {
 
@@ -192,6 +227,24 @@ public abstract class BaseOperatorUI implements OperatorUI {
                             final String text = itemConverter.format(component);
                             if (text != null && !text.isEmpty()) {
                                 itemElement.setValue(text);
+                            }
+                        }
+                    } else if (array != null) {
+                        // arrays of structures (e.g. BandMathsOp variables): each item is written field by field,
+                        // as gpt expects
+                        final DefaultDomConverter itemDomConverter =
+                                new DefaultDomConverter(descriptor.getType().getComponentType(), new ParameterDescriptorFactory());
+                        final int arrayLength = Array.getLength(array);
+                        for (int i = 0; i < arrayLength; i++) {
+                            final Object component = Array.get(array, i);
+                            final DomElement itemElement = childElement.createChild(itemAlias);
+                            if (component != null) {
+                                try {
+                                    itemDomConverter.convertValueToDom(component, itemElement);
+                                } catch (ConversionException e) {
+                                    throw new GraphException(operatorName + ": unable to write parameter " +
+                                            descriptor.getName() + ": " + e.getMessage(), e);
+                                }
                             }
                         }
                     }
@@ -287,6 +340,8 @@ public abstract class BaseOperatorUI implements OperatorUI {
                     xml.setValue(text);
                 }
             } else {
+                SystemUtils.LOG.warning(operatorName + ": no converter for parameter " + key + " of type " +
+                        value.getClass().getName());
                 xml.setValue(value.toString());
             }
         }

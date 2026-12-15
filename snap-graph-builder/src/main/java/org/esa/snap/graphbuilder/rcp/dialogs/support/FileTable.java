@@ -15,6 +15,8 @@
  */
 package org.esa.snap.graphbuilder.rcp.dialogs.support;
 
+import org.esa.snap.core.datamodel.Product;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.engine_utilities.util.ProductFunctions;
 import org.esa.snap.graphbuilder.rcp.utils.ClipboardUtils;
 import org.esa.snap.rcp.SnapApp;
@@ -28,9 +30,15 @@ import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
 import java.awt.datatransfer.Transferable;
 import java.awt.event.ActionEvent;
-import java.awt.event.ActionListener;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
+import java.util.logging.Level;
 
 /**
  * Table for listing product files
@@ -38,6 +46,11 @@ import java.io.File;
 public class FileTable extends JTable {
 
     private final FileTableModel fileModel;
+    // notified with the files added by drop or paste
+    private final List<Consumer<File[]>> filesAddedListeners = new CopyOnWriteArrayList<>();
+
+    // Number of products whose details are read automatically. More may slow down the user's experience
+    public static final int AUTO_POPULATE_DETAILS_LIMIT = 100;
 
     public FileTable() {
         this(new FileModel());
@@ -60,50 +73,66 @@ public class FileTable extends JTable {
         setDropMode(DropMode.ON);
         setDragEnabled(true);
         setComponentPopupMenu(createTablePopup());
-        setTransferHandler(new ProductSetTransferHandler(fileModel));
+        setTransferHandler(new ProductSetTransferHandler(fileModel, this));
+
+        // Ctrl+V pastes like the popup menu (appending)
+        getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_V,
+                Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), "pasteFiles");
+        getActionMap().put("pasteFiles", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                paste();
+            }
+        });
+    }
+
+    /**
+     * Registers a listener notified (on the EDT) with the files added by drag and drop or paste.
+     */
+    public void addFilesAddedListener(final Consumer<File[]> listener) {
+        filesAddedListeners.add(listener);
+    }
+
+    void fireFilesAdded(final File[] files) {
+        if (files.length > 0) {
+            for (Consumer<File[]> l : filesAddedListeners) {
+                l.accept(files);
+            }
+        }
     }
 
     @Override
     public String getToolTipText(MouseEvent e) {
-        String tip = null;
         java.awt.Point p = e.getPoint();
         int rowIndex = rowAtPoint(p);
         int colIndex = columnAtPoint(p);
-
-        try {
-            tip = getValueAt(rowIndex, colIndex).toString();
-        } catch (RuntimeException e1) {
-            //catch null pointer exception if mouse is over an empty line
+        if (rowIndex < 0 || colIndex < 0) {
+            return null;
         }
-        return tip;
+        final Object value = getValueAt(rowIndex, colIndex);
+        return value != null ? value.toString() : null;
     }
 
     public void setFiles(final File[] fileList) {
         if (fileList != null) {
             fileModel.clear();
-            for (File file : fileList) {
-                fileModel.addFile(file);
-            }
+            fileModel.addFiles(Arrays.asList(fileList));
         }
     }
 
     public void setFiles(final String[] fileList) {
         if (fileList != null) {
-            fileModel.clear();
+            final List<File> files = new ArrayList<>(fileList.length);
             for (String str : fileList) {
-                fileModel.addFile(new File(str));
+                files.add(new File(str));
             }
+            fileModel.clear();
+            fileModel.addFiles(files);
         }
     }
 
     public int getFileCount() {
-        int cnt = fileModel.getRowCount();
-        if (cnt == 1) {
-            File file = fileModel.getFileAt(0);
-            if (file != null && file.getName().isEmpty())
-                return 0;
-        }
-        return cnt;
+        return fileModel.getFileList().length;
     }
 
     public File[] getFileList() {
@@ -117,22 +146,22 @@ public class FileTable extends JTable {
     private JPopupMenu createTablePopup() {
         final JPopupMenu popup = new JPopupMenu();
         final JMenuItem pastelItem = new JMenuItem("Paste");
-        pastelItem.addActionListener(new ActionListener() {
-            public void actionPerformed(final ActionEvent e) {
-                paste();
-            }
-        });
+        pastelItem.addActionListener(e -> paste());
         popup.add(pastelItem);
 
         return popup;
     }
 
+    /**
+     * Appends the valid product files on the clipboard (file list or text with paths / file: URIs).
+     */
     private void paste() {
+        if (!isEnabled()) {
+            return;
+        }
         try {
             final File[] fileList = ClipboardUtils.getClipboardFileList();
-            if (fileList != null) {
-                setFiles(fileList);
-            }
+            addValidFiles(fileModel, Arrays.asList(fileList), this);
         } catch (Exception e) {
             if (SnapApp.getDefault() != null) {
                 Dialogs.showError("Unable to paste from clipboard: " + e.getMessage());
@@ -140,18 +169,58 @@ public class FileTable extends JTable {
         }
     }
 
+    /**
+     * Adds the existing, valid product files, reads their details if the list is small and notifies listeners.
+     *
+     * @return the files added
+     */
+    static File[] addValidFiles(final FileTableModel model, final List<File> candidates, final FileTable table) {
+        final List<File> valid = new ArrayList<>();
+        final List<File> before = Arrays.asList(model.getFileList());
+        for (File file : candidates) {
+            if (file != null && file.exists() && !before.contains(file) && !valid.contains(file) &&
+                    ProductFunctions.isValidProduct(file)) {
+                valid.add(file);
+            }
+        }
+        model.addFiles(valid);
+        if (model.getUnreadCount() <= AUTO_POPULATE_DETAILS_LIMIT) {
+            model.refresh();
+        }
+        final File[] added = valid.toArray(new File[0]);
+        if (table != null) {
+            table.fireFilesAdded(added);
+        }
+        return added;
+    }
+
     public static class ProductSetTransferHandler extends TransferHandler {
 
         private final FileTableModel fileModel;
+        private final FileTable table;
 
         ProductSetTransferHandler(FileTableModel model) {
+            this(model, null);
+        }
+
+        ProductSetTransferHandler(FileTableModel model, FileTable table) {
             fileModel = model;
+            this.table = table;
         }
 
         @Override
         public boolean canImport(TransferHandler.TransferSupport info) {
-            if(info.isDataFlavorSupported(DataFlavor.stringFlavor))
+            if (table != null && !table.isEnabled()) {
+                return false;
+            }
+            if (info.isDrop() && info.getComponent() == table && isOwnExport(info)) {
+                // dropping rows of this table onto itself would only duplicate them
+                return false;
+            }
+            if (info.isDataFlavorSupported(DataFlavor.javaFileListFlavor) ||
+                    info.isDataFlavorSupported(DataFlavor.stringFlavor)) {
                 return true;
+            }
             try {
                 if(info.getDataFlavors().length > 0) {
 
@@ -160,16 +229,17 @@ public class FileTable extends JTable {
                         return true;
                     } else if(transferData instanceof MultiTransferObject) {
                         final MultiTransferObject multi = (MultiTransferObject) transferData;
-                        boolean allPNode = true;
+                        if (multi.getCount() == 0) {
+                            return false;
+                        }
                         DataFlavor dataFlavor = multi.getTransferDataFlavors(0)[0];
                         for(int i=0; i < multi.getCount(); ++i) {
                             Object data = multi.getTransferData(i, dataFlavor);
                             if(!(data instanceof PNode)) {
-                                allPNode = false;
-                                break;
+                                return false;
                             }
                         }
-                        return allPNode;
+                        return true;
                     }
                 }
             } catch (Exception e) {
@@ -178,72 +248,72 @@ public class FileTable extends JTable {
             return false;
         }
 
+        private boolean isOwnExport(TransferHandler.TransferSupport info) {
+            try {
+                return info.getTransferable() instanceof OwnSelection;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
         @Override
         public int getSourceActions(JComponent c) {
             return TransferHandler.COPY;
         }
 
         /**
-         * Perform the actual import
+         * Perform the actual import (drop or paste)
          */
         @Override
         public boolean importData(TransferHandler.TransferSupport info) {
-            if (!info.isDrop()) {
+            if (!canImport(info)) {
                 return false;
             }
 
-            // Get the string that is being dropped.
             final Transferable t = info.getTransferable();
+            final List<File> candidates = new ArrayList<>();
             try {
-                if (info.isDataFlavorSupported(DataFlavor.stringFlavor)) {
-                    String data = (String) t.getTransferData(DataFlavor.stringFlavor);
-
-                    // Wherever there is a newline in the incoming data,
-                    // break it into a separate item in the list.
-                    final String[] values = data.split("\n");
-                    
-                    for (String value : values) {
-                        final File file = new File(value);
-                        if (file.exists()) {
-                            if (ProductFunctions.isValidProduct(file)) {
-                                fileModel.addFile(file);
+                if (info.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                    // files dragged from the operating system's file manager
+                    final Object data = t.getTransferData(DataFlavor.javaFileListFlavor);
+                    if (data instanceof List) {
+                        for (Object o : (List<?>) data) {
+                            if (o instanceof File) {
+                                candidates.add((File) o);
                             }
                         }
                     }
+                } else if (info.isDataFlavorSupported(DataFlavor.stringFlavor)) {
+                    final String data = (String) t.getTransferData(DataFlavor.stringFlavor);
+                    candidates.addAll(ClipboardUtils.parseFileList(data));
                 } else {
-
                     Object transferData = t.getTransferData(info.getDataFlavors()[0]);
                     if (transferData instanceof PNode) {
-                        final PNode node = (PNode)transferData;
-                        File file = node.getProduct().getFileLocation();
-                        if (file.exists()) {
-                            fileModel.addFile(file);
-                        }
+                        addProductFile(((PNode) transferData).getProduct(), candidates);
                     } else if(transferData instanceof MultiTransferObject) {
                         final MultiTransferObject multi = (MultiTransferObject) transferData;
                         DataFlavor dataFlavor = multi.getTransferDataFlavors(0)[0];
                         for(int i=0; i < multi.getCount(); ++i) {
                             Object data = multi.getTransferData(i, dataFlavor);
                             if(data instanceof PNode) {
-                                final PNode node = (PNode)data;
-                                File file = node.getProduct().getFileLocation();
-                                if (file.exists()) {
-                                    fileModel.addFile(file);
-                                }
+                                addProductFile(((PNode) data).getProduct(), candidates);
                             }
                         }
                     }
                 }
-
-                if(fileModel.getRowCount() < 100) {
-                    fileModel.refresh();
-                }
-
             } catch (Exception e) {
+                SystemUtils.LOG.log(Level.WARNING, "Unable to import the dropped data", e);
                 return false;
             }
 
-            return true;
+            return addValidFiles(fileModel, candidates, table).length > 0;
+        }
+
+        private static void addProductFile(final Product product, final List<File> candidates) {
+            // products that only exist in memory have no file and cannot be listed
+            if (product != null && product.getFileLocation() != null) {
+                candidates.add(product.getFileLocation());
+            }
         }
 
         // export
@@ -255,13 +325,24 @@ public class FileTable extends JTable {
             final StringBuilder listStr = new StringBuilder(256);
             for (int row : rows) {
                 final File file = fileModel.getFileAt(row);
-                listStr.append(file.getAbsolutePath());
-                listStr.append('\n');
+                if (file != null && !file.getPath().isEmpty()) {
+                    listStr.append(file.getAbsolutePath());
+                    listStr.append('\n');
+                }
             }
-            if (rows.length != 0) {
-                return new StringSelection(listStr.toString());
+            if (listStr.length() > 0) {
+                return new OwnSelection(listStr.toString());
             }
             return null;
+        }
+    }
+
+    /**
+     * Rows exported by a file table; recognised so they are not dropped back on the same table.
+     */
+    private static class OwnSelection extends StringSelection {
+        OwnSelection(String data) {
+            super(data);
         }
     }
 }

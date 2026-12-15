@@ -21,7 +21,7 @@ import com.bc.ceres.core.ProgressMonitor;
 import javax.swing.JLabel;
 import javax.swing.JProgressBar;
 import javax.swing.SwingUtilities;
-import java.util.ArrayList;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.List;
 
 /**
@@ -40,11 +40,11 @@ public class LabelBarProgressMonitor implements ProgressMonitor {
     private double totalWork;
 
     private int totalWorkUI;
-    private int currentWorkUI;
-    private int lastWorkUI;
-    private boolean cancelRequested;
+    private int lastScheduledWorkUI;
+    // written on the EDT (Cancel button), read by processing threads
+    private volatile boolean cancelRequested;
 
-    private final List<ProgressBarListener> listenerList = new ArrayList<>(1);
+    private final List<ProgressBarListener> listenerList = new CopyOnWriteArrayList<>();
 
     public LabelBarProgressMonitor(JProgressBar progressBar) {
         this(progressBar, null);
@@ -56,8 +56,16 @@ public class LabelBarProgressMonitor implements ProgressMonitor {
     }
 
     /**
-     * Notifies that the main task is beginning.  This must only be called once
-     * on a given progress monitor instance.
+     * Clears the cancel request. Call before starting a new run with this monitor.
+     * {@link #beginTask(String, int)} does not clear it, because nested code (e.g. the GraphProcessor) calls
+     * beginTask again on the same monitor and a cancel request made in between would be lost.
+     */
+    public void reset() {
+        cancelRequested = false;
+    }
+
+    /**
+     * Notifies that the main task is beginning.
      *
      * @param name      the name (or description) of the main task
      * @param totalWork the total number of work units into which
@@ -69,15 +77,15 @@ public class LabelBarProgressMonitor implements ProgressMonitor {
         Assert.notNull(name, "name");
         currentWork = 0.0;
         this.totalWork = totalWork;
-        currentWorkUI = 0;
-        lastWorkUI = 0;
+        lastScheduledWorkUI = 0;
         totalWorkUI = totalWork;
-        if (messageLabel != null) {
-            messageLabel.setText(name);
-        }
-        cancelRequested = false;
-        setDescription(name);
-        progressBar.setMaximum(totalWork);
+        runInUI(() -> {
+            setDescription(name);
+            if (progressBar != null) {
+                progressBar.setMaximum(Math.max(1, totalWork));
+                progressBar.setValue(progressBar.getMinimum());
+            }
+        });
     }
 
     /**
@@ -111,19 +119,23 @@ public class LabelBarProgressMonitor implements ProgressMonitor {
      */
     public void internalWorked(double work) {
         currentWork += work;
-        currentWorkUI = (int) (totalWorkUI * currentWork / totalWork);
-        if (currentWorkUI > lastWorkUI) {
+        if (totalWork <= 0) {
+            return;
+        }
+        final int workUI = (int) Math.min(totalWorkUI, totalWorkUI * currentWork / totalWork);
+        // compared and updated on the calling thread, so the EDT is not flooded with updates
+        if (workUI > lastScheduledWorkUI) {
+            lastScheduledWorkUI = workUI;
             runInUI(new Runnable() {
                 public void run() {
                     if (progressBar != null) {
-                        int progress = progressBar.getMinimum() + currentWorkUI;
+                        int progress = progressBar.getMinimum() + workUI;
                         progressBar.setValue(progress);
 
                         for (final ProgressBarListener listener : listenerList) {
                             listener.notifyProgressStart();
                         }
                     }
-                    lastWorkUI = currentWorkUI;
                 }
             });
         }
@@ -143,7 +155,8 @@ public class LabelBarProgressMonitor implements ProgressMonitor {
     }
 
     /**
-     * Sets the cancel state to the given value.
+     * Sets the cancel state to the given value. The progress panel stays visible until the processing actually
+     * stops and calls {@link #done()}.
      *
      * @param canceled <code>true</code> indicates that cancelation has
      *                 been requested (but not necessarily acknowledged);
@@ -153,7 +166,7 @@ public class LabelBarProgressMonitor implements ProgressMonitor {
     public void setCanceled(boolean canceled) {
         cancelRequested = canceled;
         if (canceled) {
-            done();
+            runInUI(() -> setDescription("Cancelling..."));
         }
     }
 
@@ -166,13 +179,7 @@ public class LabelBarProgressMonitor implements ProgressMonitor {
      * @see #beginTask(String, int)
      */
     public void setTaskName(final String name) {
-        runInUI(new Runnable() {
-            public void run() {
-                if (messageLabel != null) {
-                    messageLabel.setText(name);
-                }
-            }
-        });
+        runInUI(() -> setDescription(name));
     }
 
     /**
@@ -182,9 +189,7 @@ public class LabelBarProgressMonitor implements ProgressMonitor {
      * @param name the name (or description) of the subtask
      */
     public void setSubTaskName(final String name) {
-        if (messageLabel != null) {
-            messageLabel.setText(name);
-        }
+        runInUI(() -> setDescription(name));
     }
 
     /**

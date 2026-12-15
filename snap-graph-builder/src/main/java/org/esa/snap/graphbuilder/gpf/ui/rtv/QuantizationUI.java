@@ -143,9 +143,9 @@ public class QuantizationUI extends BaseOperatorUI {
 	private void updateIntervalsMap() {
 		if(intervalsTablePanel.isEnabled()) {
 			Map<Integer, Range> lastIntervalsMap = intervalsTablePanel.getIntervalsMap();
+			paramMap.remove("intervalsMap");
 			if (lastIntervalsMap != null && !lastIntervalsMap.isEmpty()) {
-				paramMap.remove("intervalsMap");
-				paramMap.put("intervalsMap", lastIntervalsMap);
+				paramMap.put("intervalsMap", new HashMap<>(lastIntervalsMap));
 			}
 		}
 	}
@@ -259,8 +259,8 @@ public class QuantizationUI extends BaseOperatorUI {
 		 * @return the intervalsMap
 		 */
 		public Map<Integer, Range> getIntervalsMap() {
-			validateIntervals();
-			return this.intervalsMap;
+			// null when the table is empty or invalid: never a partial or stale map
+			return validateIntervals() ? this.intervalsMap : null;
 		}
 
 		public void setIntervalsMap(Map<Integer, Range> intervalsMap){
@@ -296,11 +296,16 @@ public class QuantizationUI extends BaseOperatorUI {
 				lastErrorMessage = "At least one interval is required";
 				return false;
 			}
-			this.intervalsMap.clear();
+			// validated into a new map: the current intervals are only replaced if all rows are valid
+			final Map<Integer, Range> intervalsMap = new HashMap<>();
 			for (int i = 0; i < intervalsTable.getRowCount(); i++) {
 				try {
 					final double min = Double.parseDouble(intervalsTable.getValueAt(i, 0).toString());
 					final double max = Double.parseDouble(intervalsTable.getValueAt(i, 1).toString());
+					if (!Double.isFinite(min) || !Double.isFinite(max)) {
+						lastErrorMessage = "The interval bounds must be finite numbers";
+						return false;
+					}
 					final int value = Integer.parseInt(intervalsTable.getValueAt(i, 2).toString());
 
 					// min must be smaller or equal to max
@@ -334,12 +339,14 @@ public class QuantizationUI extends BaseOperatorUI {
 
 					intervalsMap.put(value, r);
 
-				} catch(NumberFormatException ex) {
+				} catch(NumberFormatException | NullPointerException ex) {
 					lastErrorMessage = "Invalid number: " + ex.getMessage();
 					return false;
 				}
 			}
 
+			this.intervalsMap.clear();
+			this.intervalsMap.putAll(intervalsMap);
 			return true;
 		}
 	}

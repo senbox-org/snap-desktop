@@ -54,7 +54,7 @@ public class ProductSetUIHandler {
             final GraphNode sourceNode = graphNodeList.findGraphNode(psData.nodeID);
             for (String filePath : psData.fileList) {
 
-                replaceProductSetWithReaders(sourceNode, "inserted--" + sourceNode.getID() + "--" + cnt++, filePath);
+                replaceProductSetWithReaders(sourceNode, insertedPrefix(sourceNode) + cnt++, filePath);
             }
             if (!psData.fileList.isEmpty()) {
                 removeNode(sourceNode);
@@ -62,6 +62,10 @@ public class ProductSetUIHandler {
             }
         }
         return savedProductSetList.toArray(new GraphNode[savedProductSetList.size()]);
+    }
+
+    static String insertedPrefix(final GraphNode productSetNode) {
+        return "inserted--" + productSetNode.getID() + "--";
     }
 
     private ProductSetData[] findProductSets(final String readerName) {
@@ -80,8 +84,10 @@ public class ProductSetUIHandler {
                         final StringTokenizer st = new StringTokenizer(p.getValue(), ProductSetHandler.SEPARATOR);
                         int length = st.countTokens();
                         for (int i = 0; i < length; i++) {
-                            final String str = st.nextToken().replace(ProductSetHandler.SEPARATOR_ESC, ProductSetHandler.SEPARATOR);
-                            psData.fileList.add(str);
+                            final String str = st.nextToken().replace(ProductSetHandler.SEPARATOR_ESC, ProductSetHandler.SEPARATOR).trim();
+                            if (!str.isEmpty()) {
+                                psData.fileList.add(str);
+                            }
                         }
                         break;
                     }
@@ -98,7 +104,8 @@ public class ProductSetUIHandler {
             final List<GraphNode> nodesToRemove = new ArrayList<>();
             for (GraphNode n : graphNodeList.getGraphNodes()) {
                 final String id = n.getID();
-                if (id.startsWith("inserted--" + multiSrcNode.getID()) && id.contains(multiSrcNode.getID())) {
+                // exact prefix incl. the trailing separator: "ProductSet-Reader" must not match "ProductSet-Reader(2)"
+                if (id.startsWith(insertedPrefix(multiSrcNode))) {
 
                     graphNodeList.switchConnections(n, multiSrcNode.getID());
                     nodesToRemove.add(n);
@@ -130,7 +137,10 @@ public class ProductSetUIHandler {
             config.addChild(formatParam);
         }
 
-        graphNodeList.switchConnections(sourceNode, newReaderNode.getID());
+        // insert each reader at the position of the product set, so the order of sources is kept
+        for (GraphNode consumer : graphNodeList.findConnectedNodes(sourceNode)) {
+            consumer.insertOperatorSourceBefore(sourceNode.getID(), newReaderNode.getID());
+        }
     }
 
     private void removeNode(final GraphNode node) {

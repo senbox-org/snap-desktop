@@ -15,6 +15,8 @@
  */
 package org.esa.snap.graphbuilder.gpf.ui;
 
+import org.esa.snap.core.util.SystemUtils;
+import java.util.logging.Level;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.engine_utilities.gpf.CommonReaders;
 
@@ -86,22 +88,49 @@ public final class OperatorUIUtils {
         final String names[] = new String[selectedValues.size()];
         int i = 0;
         for (Object selectedValue : selectedValues) {
-            names[i++] = (String) selectedValue;
+            names[i++] = String.valueOf(selectedValue);
         }
-        if(names.length == 0 && paramMap.get(paramName) != null)    // don't overwrite with empty value
+        // keep the loaded value while the list has not been populated (no source product yet);
+        // once there are items, an empty selection is a deliberate choice and clears the parameter
+        if (names.length == 0 && paramList.getModel().getSize() == 0 && paramMap.get(paramName) != null)
             return;
 
         paramMap.put(paramName, names);
     }
 
+    /**
+     * @return the no-data value of the first band of the product file, or 0 if it cannot be read
+     */
     public static double getNoDataValue(final File extFile) {
+        Product product = null;
         try {
-            final Product product = CommonReaders.readProduct(extFile);
-            if (product != null)
+            product = CommonReaders.readProduct(extFile);
+            if (product != null && product.getNumBands() > 0)
                 return product.getBandAt(0).getNoDataValue();
         } catch (Exception e) {
-            //
+            SystemUtils.LOG.log(Level.WARNING, "Unable to read the no-data value of " + extFile, e);
+        } finally {
+            if (product != null) {
+                product.dispose();
+            }
         }
         return 0;
+    }
+
+    private static final String ILLEGAL_FILE_NAME_CHARS = "\\/:*?\"<>|";
+
+    /**
+     * Replaces characters that are not allowed in file names on common file systems (\ / : * ? " < > | and control
+     * characters) by '_'. Other characters, including spaces and dots, are kept.
+     */
+    public static String toValidFileName(final String name) {
+        if (name == null) {
+            return null;
+        }
+        final StringBuilder sb = new StringBuilder(name.length());
+        for (char c : name.toCharArray()) {
+            sb.append(c < 32 || ILLEGAL_FILE_NAME_CHARS.indexOf(c) >= 0 ? '_' : c);
+        }
+        return sb.toString().trim();
     }
 }

@@ -20,6 +20,7 @@ import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.gpf.GPF;
 import org.esa.snap.core.gpf.OperatorException;
 import org.esa.snap.core.gpf.graph.GraphException;
+import org.esa.snap.core.gpf.internal.ProductSetHandler;
 import org.esa.snap.core.util.StringUtils;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUtils;
@@ -41,8 +42,12 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.logging.Level;
 
 /**
  * Provides the dialog for executing a graph on a list of products
@@ -66,7 +71,10 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
     private Map<File, File[]> slaveFileMap;
     private boolean skipExistingTargetFiles;
     private boolean replaceWritersWithUniqueTargetProduct;
-    private boolean isProcessing;
+    private volatile boolean isProcessing;
+    private JCheckBox skipExistingCheckBox;
+    // the file list the current clones were made for; cloning is skipped while it does not change
+    private List<File> clonedFileList = null;
 
     public BatchGraphDialog(final AppContext theAppContext, final String title, final String helpID,
                             final boolean closeOnDone) {
@@ -119,13 +127,17 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
                                      final File masterFile, final File[] slaveFiles) {
         final GraphNode productSetNode = graphEx.getGraphNodeList().findGraphNodeByOperator(productSetID);
         if (productSetNode != null) {
-            StringBuilder str = new StringBuilder(masterFile.getAbsolutePath());
+            final StringBuilder str = new StringBuilder(escapeFileListEntry(masterFile));
             for (File slaveFile : slaveFiles) {
-                str.append(',');
-                str.append(slaveFile.getAbsolutePath());
+                str.append(ProductSetHandler.SEPARATOR);
+                str.append(escapeFileListEntry(slaveFile));
             }
             graphEx.setOperatorParam(productSetNode.getID(), "fileList", str.toString());
         }
+    }
+
+    private static String escapeFileListEntry(final File file) {
+        return file.getAbsolutePath().replace(ProductSetHandler.SEPARATOR, ProductSetHandler.SEPARATOR_ESC);
     }
 
     @Override
@@ -185,7 +197,11 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         mainPanel.add(progressPanel, BorderLayout.SOUTH);
 
         productSetPanel = new ProductSetPanel(appContext, null, new FileTable(), false, true);
-        tabbedPane.add("I/O Parameters", productSetPanel);
+        final JPanel ioPanel = new JPanel(new BorderLayout());
+        ioPanel.add(productSetPanel, BorderLayout.CENTER);
+        skipExistingCheckBox = new JCheckBox("Skip products whose target files already exist");
+        ioPanel.add(skipExistingCheckBox, BorderLayout.SOUTH);
+        tabbedPane.add("I/O Parameters", ioPanel);
 
         getButton(ID_APPLY).setText("Run");
         getButton(ID_YES).setText("Load Graph");
@@ -215,8 +231,10 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
 
         productSetPanel.onApply();
 
-        skipExistingTargetFiles = false;
-        replaceWritersWithUniqueTargetProduct = true;
+        skipExistingTargetFiles = skipExistingCheckBox.isSelected();
+        // writers are only redirected when the panel defines a target folder; otherwise the Write tab names the
+        // target of each product from its source product
+        replaceWritersWithUniqueTargetProduct = productSetPanel.getTargetFolder() != null;
 
         try {
             doProcessing();
@@ -302,7 +320,7 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
     public void saveGraph() {
     }
 
-    public String getGraphAsString() throws GraphException, IOException {
+    public String getGraphAsString() throws GraphException {
         if (!graphExecutorList.isEmpty()) {
             return graphExecutorList.get(0).getGraphAsString();
         }
@@ -312,8 +330,21 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
     @Override
     protected void onClose() {
         cancelProcessing();
+        if (!isProcessing) {
+            disposeGraphContexts();
+        }
 
         super.onClose();
+    }
+
+    private void disposeGraphContexts() {
+        for (GraphExecuter gex : graphExecutorList) {
+            try {
+                gex.disposeGraphContext();
+            } catch (Exception e) {
+                SystemUtils.LOG.log(Level.WARNING, "Unable to dispose graph context", e);
+            }
+        }
     }
 
     private void initGraphs() {
@@ -330,13 +361,18 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
      * Validates the input and then call the GPF to execute the graph
      */
     private void doProcessing() {
+        clonedFileList = null;      // always re-clone for a run
         if (validateAllNodes()) {
 
             SystemUtils.freeAllMemory();
 
             progressBar.setValue(0);
+            progBarMonitor.reset();
 
-            final SwingWorker<Boolean, Object> processThread = new ProcessThread(progBarMonitor);
+            isProcessing = true;
+            setEditingEnabled(false);
+            final SwingWorker<List<File>, String> processThread =
+                    new ProcessThread(progBarMonitor, productSetPanel.getFileList());
             processThread.execute();
 
         } else {
@@ -358,6 +394,16 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
             progBarMonitor.setCanceled(true);
     }
 
+    private void setEditingEnabled(final boolean enabled) {
+        productSetPanel.setEditable(enabled);
+        skipExistingCheckBox.setEnabled(enabled);
+        getButton(ID_APPLY).setEnabled(enabled);
+        getButton(ID_YES).setEnabled(enabled);
+        for (int i = 1; i < tabbedPane.getTabCount(); i++) {
+            tabbedPane.getComponentAt(i).setEnabled(enabled);
+        }
+    }
+
     private void deleteGraphs() {
         for (GraphExecuter gex : graphExecutorList) {
             gex.clearGraph();
@@ -373,17 +419,21 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
      * @param addUI     add a user interface
      */
     protected void loadGraph(final GraphExecuter executer, final File graphFile, final boolean addUI) {
-        try {
-            executer.loadGraph(new FileInputStream(graphFile), graphFile, addUI, true);
+        try (FileInputStream in = new FileInputStream(graphFile)) {
+            executer.loadGraph(in, graphFile, addUI, true);
             ensureWriteNodeTargetReset(executer.getGraphNodes());
         } catch (Exception e) {
+            SystemUtils.LOG.log(Level.WARNING, "Unable to load graph " + graphFile, e);
             showErrorDialog(e.getMessage());
         }
     }
 
+    /**
+     * The target of every writer is derived per source product, never taken from the graph file.
+     */
     static void ensureWriteNodeTargetReset(GraphNode[] graphNodes) {
         for (final GraphNode node : graphNodes) {
-            if (node.getID().equals("Write")) {
+            if (node.getOperatorName().equalsIgnoreCase("Write")) {
                 Map<String, Object> parameterMap = node.getParameterMap();
                 parameterMap.remove("file");
             }
@@ -404,12 +454,20 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         boolean result;
         statusLabel.setText("");
         try {
-            cloneGraphs();
+            final List<File> files = Arrays.asList(productSetPanel.getFileList());
+            if (clonedFileList == null || !clonedFileList.equals(files)) {
+                cloneGraphs();
+                clonedFileList = new ArrayList<>(files);
+            }
             assignParameters();
             // first graph must pass
             result = graphExecutorList.get(0).initGraph();
+            if (!result) {
+                statusLabel.setText("Graph is incomplete");
+            }
         } catch (Exception e) {
-            statusLabel.setText(e.getMessage());
+            SystemUtils.LOG.log(Level.FINE, "Batch validation failed", e);
+            statusLabel.setText(GraphExecuter.messageOf(e));
             bottomStatusLabel.setText("");
             result = false;
         }
@@ -440,8 +498,9 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
             final GraphExecuter graphEx = new GraphExecuter();
             loadGraph(graphEx, graphFile, true);
             graphExecutorList.add(graphEx);
+            clonedFileList = null;
         } catch (Exception e) {
-            throw new GraphException(e.getMessage());
+            throw new GraphException(e.getMessage(), e);
         }
     }
 
@@ -460,8 +519,10 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         for (GraphNode n : graphEx.getGraphNodes()) {
             if (n.getOperatorUI() == null)
                 continue;
+            // readers are set per product; writers keep their UI (directory, format, per-product name) unless the
+            // panel defines the target folder
             if (n.getNode().getOperatorName().equals("Read")
-                    || (replaceWritersWithUniqueTargetProduct && n.getNode().getOperatorName().equals("Write"))
+                    || (productSetPanel.getTargetFolder() != null && n.getNode().getOperatorName().equals("Write"))
                     || n.getNode().getOperatorName().equals("ProductSet-Reader")) {
                 n.setOperatorUI(null);
                 continue;
@@ -532,20 +593,6 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         }
     }
 
-    private void openTargetProducts() {
-        final File[] fileList = getAllBatchProcessedTargetProducts();
-        for (File file : fileList) {
-            try {
-
-                final Product product = CommonReaders.readProduct(file);
-                if (product != null) {
-                    appContext.getProductManager().addProduct(product);
-                }
-            } catch (IOException e) {
-                showErrorDialog(e.getMessage());
-            }
-        }
-    }
 
     protected void cloneGraphs() throws Exception {
         final GraphExecuter graphEx = graphExecutorList.get(0);
@@ -593,105 +640,159 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         enum BatchMSG {DONE, UPDATE, CLOSE}
     }
 
-    private class ProcessThread extends SwingWorker<Boolean, Object> {
+    private class ProcessThread extends SwingWorker<List<File>, String> {
 
         final List<String> errMsgs = new ArrayList<>();
         private final ProgressMonitor pm;
+        private final File[] fileList;
         private final ProcessTimeMonitor timeMonitor = new ProcessTimeMonitor();
-        private boolean errorOccured = false;
+        private final List<File> processedTargets = new ArrayList<>();
+        private final List<Product> openedProducts = new ArrayList<>();
+        private volatile boolean cancelled = false;
+        private volatile long duration = 0;
 
-        public ProcessThread(final ProgressMonitor pm) {
+        ProcessThread(final ProgressMonitor pm, final File[] fileList) {
             this.pm = pm;
+            // snapshot taken on the EDT: changes to the table do not affect the run
+            this.fileList = fileList;
+        }
+
+        private String nameOf(final int graphIndex) {
+            return graphIndex < fileList.length ? fileList[graphIndex].getName() : ("graph " + (graphIndex + 1));
         }
 
         @Override
-        protected Boolean doInBackground() {
+        protected List<File> doInBackground() {
 
             pm.beginTask("Processing Graph...", graphExecutorList.size());
             try {
                 timeMonitor.start();
-                isProcessing = true;
+                final Map<String, String> usedTargets = new HashMap<>();
 
-                final File[] existingFiles = productSetPanel.getTargetFolder() != null ? productSetPanel.getTargetFolder().listFiles(File::isFile) : null;
-
-                final File[] fileList = productSetPanel.getFileList();
                 int graphIndex = 0;
                 for (GraphExecuter graphEx : graphExecutorList) {
                     if (pm.isCanceled()) {
+                        cancelled = true;
                         break;
                     }
 
                     final String nOfm = (graphIndex + 1) + " of " + graphExecutorList.size() + ' ';
-                    final String statusText = nOfm + fileList[graphIndex].getName();
+                    final String statusText = nOfm + nameOf(graphIndex);
 
                     try {
-                        graphEx.initGraph();
-                        graphEx.initGraph();
-
-                        if (shouldSkip(graphEx, existingFiles)) {
-                            statusLabel.setText("Skipping " + statusText);
-                            notifyMSG(BatchProcessListener.BatchMSG.UPDATE, statusText);
-
-                            pm.worked(1);
-                            ++graphIndex;
-                            continue;
-                        } else {
-                            statusLabel.setText("Processing " + statusText);
-                            notifyMSG(BatchProcessListener.BatchMSG.UPDATE, statusText);
-
-                            graphEx.executeGraph(SubProgressMonitor.create(pm, 1));
-
-                            graphEx.disposeGraphContext();
-                            SystemUtils.freeAllMemory();
+                        if (!graphEx.initGraph()) {
+                            throw new GraphException("Graph is incomplete");
                         }
 
-                    } catch (Exception e) {
-                        SystemUtils.LOG.severe(e.getMessage());
-                        String filename = fileList[graphIndex].getName();
-                        errMsgs.add(filename + " -> " + e.getMessage());
+                        final File[] targets = graphEx.getPotentialOutputFiles();
+                        final String collision = findCollision(targets, usedTargets, nameOf(graphIndex));
+                        if (collision != null) {
+                            errMsgs.add(nameOf(graphIndex) + " -> " + collision);
+                        } else if (shouldSkip(graphEx)) {
+                            publish("Skipping " + statusText);
+                            notifyLater(statusText);
+                        } else {
+                            publish("Processing " + statusText);
+                            notifyLater(statusText);
+
+                            final GraphExecuter.ExecutionStatus status =
+                                    graphEx.executeGraph(SubProgressMonitor.create(pm, 1));
+                            if (status == GraphExecuter.ExecutionStatus.CANCELLED) {
+                                cancelled = true;
+                            } else {
+                                processedTargets.addAll(graphEx.getProductsToOpenInDAT());
+                            }
+                        }
+                    } catch (Exception | OutOfMemoryError | StackOverflowError e) {
+                        SystemUtils.LOG.log(Level.SEVERE, "Batch processing of " + nameOf(graphIndex) + " failed", e);
+                        errMsgs.add(nameOf(graphIndex) + " -> " + GraphExecuter.messageOf(e));
+                    } finally {
+                        try {
+                            graphEx.disposeGraphContext();
+                        } catch (Exception e) {
+                            SystemUtils.LOG.log(Level.WARNING, "Unable to dispose graph context", e);
+                        }
+                        SystemUtils.freeAllMemory();
+                    }
+                    if (cancelled) {
+                        break;
                     }
 
                     ++graphIndex;
 
                     // calculate time remaining
-                    final long duration = timeMonitor.getCurrentDuration();
-                    final double timePerGraph = duration / (double) graphIndex;
+                    final long elapsed = timeMonitor.getCurrentDuration();
+                    final double timePerGraph = elapsed / (double) graphIndex;
                     final long timeLeft = (long) (timePerGraph * (graphExecutorList.size() - graphIndex));
                     if (timeLeft > 0) {
                         String remainingStr = "Estimated " + ProcessTimeMonitor.formatDuration(timeLeft) + " remaining";
                         if (!errMsgs.isEmpty())
                             remainingStr += " (Errors occurred)";
-                        bottomStatusLabel.setText(remainingStr);
+                        final String text = remainingStr;
+                        SwingUtilities.invokeLater(() -> bottomStatusLabel.setText(text));
                     }
                 }
 
-            } catch (Exception e) {
-                SystemUtils.LOG.severe(e.getMessage());
-                if (e.getMessage() != null && !e.getMessage().isEmpty())
-                    statusLabel.setText(e.getMessage());
-                else
-                    statusLabel.setText(e.toString());
-                errorOccured = true;
-            } finally {
-                final long duration = timeMonitor.stop();
-                statusLabel.setText("Processing completed in " + ProcessTimeMonitor.formatDuration(duration));
-                isProcessing = false;
-                pm.done();
-
-                if (openProcessedProducts) {
-                    bottomStatusLabel.setText("Opening resulting products...");
+                // open the results off the EDT; they are added to the product manager in done()
+                if (openProcessedProducts && !cancelled) {
+                    publish("Opening resulting products...");
+                    for (File file : processedTargets) {
+                        try {
+                            final Product product = CommonReaders.readProduct(file);
+                            if (product != null) {
+                                openedProducts.add(product);
+                            }
+                        } catch (Exception e) {
+                            errMsgs.add(file.getName() + " -> unable to open: " + GraphExecuter.messageOf(e));
+                        }
+                    }
                 }
+            } finally {
+                duration = timeMonitor.stop();
+                pm.done();
             }
-            return true;
+            return processedTargets;
+        }
+
+        @Override
+        protected void process(final List<String> chunks) {
+            if (!chunks.isEmpty()) {
+                statusLabel.setText(chunks.get(chunks.size() - 1));
+            }
+        }
+
+        private void notifyLater(final String text) {
+            SwingUtilities.invokeLater(() -> notifyMSG(BatchProcessListener.BatchMSG.UPDATE, text));
         }
 
         @Override
         public void done() {
-            if (!errorOccured) {
-                if (openProcessedProducts) {
-                    openTargetProducts();
-                }
-                bottomStatusLabel.setText("");
+            isProcessing = false;
+            setEditingEnabled(true);
+            bottomStatusLabel.setText("");
+
+            try {
+                get();
+            } catch (Exception e) {
+                final Throwable cause = e instanceof ExecutionException && e.getCause() != null ? e.getCause() : e;
+                SystemUtils.LOG.log(Level.SEVERE, "Batch processing failed", cause);
+                statusLabel.setText("Processing failed: " + GraphExecuter.messageOf(cause));
+                showErrorDialog("Processing failed:\n" + GraphExecuter.messageOf(cause));
+                notifyMSG(BatchProcessListener.BatchMSG.DONE);
+                return;
+            }
+
+            if (cancelled) {
+                statusLabel.setText("Processing cancelled after " + ProcessTimeMonitor.formatDuration(duration) +
+                        ". " + processedTargets.size() + " product(s) completed.");
+            } else if (errMsgs.isEmpty()) {
+                statusLabel.setText("Processing completed in " + ProcessTimeMonitor.formatDuration(duration));
+            } else {
+                statusLabel.setText("Processing completed with errors in " + ProcessTimeMonitor.formatDuration(duration));
+            }
+
+            for (Product product : openedProducts) {
+                appContext.getProductManager().addProduct(product);
             }
             if (!errMsgs.isEmpty()) {
                 final StringBuilder msg = new StringBuilder("The following errors occurred:\n");
@@ -703,7 +804,7 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
             }
 
             notifyMSG(BatchProcessListener.BatchMSG.DONE);
-            if (closeOnDone) {
+            if (closeOnDone && !cancelled) {
                 close();
             }
 
@@ -712,31 +813,35 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
             }
         }
 
-        private boolean shouldSkip(final GraphExecuter graphEx, final File[] existingFiles) {
+        private boolean shouldSkip(final GraphExecuter graphEx) {
             if (skipExistingTargetFiles) {
-                if (existingFiles != null) {
-                    final File[] targetFiles = graphEx.getPotentialOutputFiles();
-
-                    boolean allTargetsExist = true;
-                    for (File targetFile : targetFiles) {
-                        final String targetPath = targetFile.getAbsolutePath();
-                        boolean fileExists = false;
-                        for (File existingFile : existingFiles) {
-                            if (existingFile.getAbsolutePath().equalsIgnoreCase(targetPath)) {
-                                fileExists = true;
-                                break;
-                            }
-                        }
-                        if (!fileExists) {
-                            allTargetsExist = false;
-                            break;
-                        }
-                    }
-                    return allTargetsExist;
+                final File[] targetFiles = graphEx.getPotentialOutputFiles();
+                if (targetFiles.length == 0) {
+                    return false;
                 }
+                return graphEx.getProductsToOpenInDAT().size() >= targetFiles.length;
             }
             return false;
         }
+    }
+
+    /**
+     * Two inputs must never write to the same target: the second one would silently overwrite the first.
+     *
+     * @return an error message, or null if all targets are new in this run
+     */
+    static String findCollision(final File[] targets, final Map<String, String> usedTargets, final String inputName) {
+        for (File target : targets) {
+            final String previous = usedTargets.get(target.getAbsolutePath().toLowerCase());
+            if (previous != null) {
+                return "target " + target.getPath() + " is already written by " + previous +
+                        " (both inputs have the same product name)";
+            }
+        }
+        for (File target : targets) {
+            usedTargets.put(target.getAbsolutePath().toLowerCase(), inputName);
+        }
+        return null;
     }
 
 }

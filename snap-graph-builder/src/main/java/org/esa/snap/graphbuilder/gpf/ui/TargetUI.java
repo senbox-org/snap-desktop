@@ -15,6 +15,8 @@
  */
 package org.esa.snap.graphbuilder.gpf.ui;
 
+import org.esa.snap.core.dataio.ProductIOPlugInManager;
+import org.esa.snap.core.dataio.ProductWriterPlugIn;
 import org.esa.snap.core.gpf.ui.TargetProductSelector;
 import org.esa.snap.core.gpf.ui.TargetProductSelectorModel;
 import org.esa.snap.core.util.SystemUtils;
@@ -25,6 +27,10 @@ import org.esa.snap.ui.AppContext;
 
 import javax.swing.JComponent;
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -49,13 +55,15 @@ public class TargetUI extends BaseOperatorUI {
         File saveDir = null;
         final Object value = paramMap.get(FILE_PARAMETER);
         if (value != null) {
-            final File file = (File) value;
-            saveDir = file.getParentFile();
+            final File file = value instanceof File ? (File) value : new File(value.toString());
+            saveDir = file.getAbsoluteFile().getParentFile();
         }
 
         if (saveDir == null) {
             final String homeDirPath = SystemUtils.getUserHomeDir().getPath();
-            final String savePath = SnapApp.getDefault().getPreferences().get(SaveProductAsAction.PREFERENCES_KEY_LAST_PRODUCT_DIR, homeDirPath);
+            final String savePath = SnapApp.getDefault() != null ?
+                    SnapApp.getDefault().getPreferences().get(SaveProductAsAction.PREFERENCES_KEY_LAST_PRODUCT_DIR, homeDirPath) :
+                    homeDirPath;
             saveDir = new File(savePath);
         }
         targetProductSelector.getModel().setProductDir(saveDir);
@@ -82,12 +90,37 @@ public class TargetUI extends BaseOperatorUI {
         }
     }
 
+    /**
+     * The product name of a target file: the name without the extension of the output format. Other dots are part
+     * of the name ("subset_1.5km.dim" gives "subset_1.5km").
+     */
+    static String getProductName(final String fileName, final String formatName) {
+        final List<String> extensions = new ArrayList<>(Arrays.asList(".dim", ".tif", ".tiff", ".nc", ".h5", ".hdr",
+                ".img", ".zarr", ".zip", ".json", ".csv", ".kmz", ".jp2"));
+        if (formatName != null) {
+            final Iterator<ProductWriterPlugIn> it = ProductIOPlugInManager.getInstance().getWriterPlugIns(formatName);
+            while (it.hasNext()) {
+                for (String ext : it.next().getDefaultFileExtensions()) {
+                    extensions.add(0, ext.startsWith(".") ? ext : "." + ext);
+                }
+            }
+        }
+        final String lower = fileName.toLowerCase();
+        for (String ext : extensions) {
+            if (lower.endsWith(ext.toLowerCase()) && lower.length() > ext.length()) {
+                return fileName.substring(0, fileName.length() - ext.length());
+            }
+        }
+        return fileName;
+    }
+
     private String getDefaultFileName() {
         String fileName = defaultFileName;
         final Object fileValue = paramMap.get(FILE_PARAMETER);
         if (fileValue != null) {
-            final File file = (File) fileValue;
-            fileName = FileUtils.getFilenameWithoutAnyExtensions(file.getName());
+            final File file = fileValue instanceof File ? (File) fileValue : new File(fileValue.toString());
+            final Object format = paramMap.get(FORMAT_PARAMETER);
+            fileName = getProductName(file.getName(), format != null ? format.toString() : null);
         }
         if (sourceProducts != null && sourceProducts.length > 0) {
             boolean sourceProductsChange = false;
@@ -101,31 +134,49 @@ public class TargetUI extends BaseOperatorUI {
                 fileName = sourceProducts[0].getName();
             }
         }
-        return fileName;
+        return OperatorUIUtils.toValidFileName(fileName);
     }
 
     @Override
     public UIValidation validateParameters() {
+        if (targetProductSelector == null) {
+            return new UIValidation(UIValidation.State.OK, "");
+        }
 
         final String productName = targetProductSelector.getModel().getProductName();
-        if (productName == null || productName.isEmpty())
-            return new UIValidation(UIValidation.State.ERROR, "productName not specified");
+        if (productName == null || productName.trim().isEmpty())
+            return new UIValidation(UIValidation.State.ERROR, "Target product name not specified");
+        if (!productName.equals(OperatorUIUtils.toValidFileName(productName)))
+            return new UIValidation(UIValidation.State.ERROR, "Target product name contains characters not allowed in file names: " + productName);
+        final File dir = targetProductSelector.getModel().getProductDir();
+        if (dir == null)
+            return new UIValidation(UIValidation.State.ERROR, "Target directory not specified");
+        if (dir.exists() && (!dir.isDirectory() || !dir.canWrite()))
+            return new UIValidation(UIValidation.State.ERROR, "Target directory " + dir + " is not writable");
+        final String format = targetProductSelector.getModel().getFormatName();
+        if (format == null || !ProductIOPlugInManager.getInstance().getWriterPlugIns(format).hasNext())
+            return new UIValidation(UIValidation.State.ERROR, "No writer available for format " + format);
         final File file = targetProductSelector.getModel().getProductFile();
         if (file == null)
             return new UIValidation(UIValidation.State.ERROR, "Target file not specified");
-
-        final String productDir = targetProductSelector.getModel().getProductDir().getAbsolutePath();
-        SnapApp.getDefault().getPreferences().put(SaveProductAsAction.PREFERENCES_KEY_LAST_PRODUCT_DIR, productDir);
 
         return new UIValidation(UIValidation.State.OK, "");
     }
 
     @Override
     public void updateParameters() {
+        if (targetProductSelector == null) {
+            return;     // UI not created yet
+        }
 
         if (targetProductSelector.getModel().getProductName() != null) {
             paramMap.put("file", targetProductSelector.getModel().getProductFile());
             paramMap.put("formatName", targetProductSelector.getModel().getFormatName());
+
+            final File dir = targetProductSelector.getModel().getProductDir();
+            if (dir != null && SnapApp.getDefault() != null) {
+                SnapApp.getDefault().getPreferences().put(SaveProductAsAction.PREFERENCES_KEY_LAST_PRODUCT_DIR, dir.getAbsolutePath());
+            }
         }
     }
 }

@@ -15,6 +15,7 @@
  */
 package org.esa.snap.graphbuilder.rcp.dialogs.support;
 
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.gpf.graph.NodeSource;
 import org.esa.snap.core.util.StringUtils;
 import org.esa.snap.graphbuilder.gpf.ui.OperatorUIRegistry;
@@ -38,14 +39,18 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.RenderingHints;
+import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseListener;
 import java.awt.event.MouseMotionListener;
 import java.awt.geom.Rectangle2D;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
+import java.util.logging.Level;
 
 /**
  * Draws and Edits the graph graphically
@@ -72,6 +77,8 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
     private static final char[] folderDelim = new char[]{'/'};//'\\'};
 
     private GraphNode selectedNode = null;
+    // the node the context menu was opened on; hover changes while the menu is open must not retarget actions
+    private GraphNode popupNode = null;
     private boolean showHeadHotSpot = false;
     private boolean showTailHotSpot = false;
     private boolean connectingSourceFromHead = false;
@@ -98,11 +105,11 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
      */
     private void createAddOpMenu() {
         addMenu = new JMenu("Add");
-        final SwingWorker<Boolean, Object> menuThread = new MenuThread(addMenu, addListener, graphEx);
+        final MenuThread menuThread = new MenuThread(addMenu, addListener, graphEx);
         menuThread.execute();
     }
 
-    private static class MenuThread extends SwingWorker<Boolean, Object> {
+    private static class MenuThread extends SwingWorker<List<String[]>, Object> {
         private final JMenu addMenu;
         private final AddMenuListener addListener;
         private final GraphExecuter graphEx;
@@ -113,33 +120,52 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
             this.graphEx = graphEx;
         }
 
+        /**
+         * Collects (alias, category) pairs off the EDT; the menus are built on the EDT in done().
+         */
         @Override
-        protected Boolean doInBackground() {
-            // get operator list from graph executor
+        protected List<String[]> doInBackground() {
             final Set<String> gpfOperatorSet = graphEx.GetOperatorList();
-            final String[] gpfOperatorList = new String[gpfOperatorSet.size()];
-            gpfOperatorSet.toArray(gpfOperatorList);
+            final String[] gpfOperatorList = gpfOperatorSet.toArray(new String[0]);
             Arrays.sort(gpfOperatorList);
 
-            // add operators
+            final List<String[]> entries = new ArrayList<>();
             for (String anAlias : gpfOperatorList) {
-                if (!graphEx.isOperatorInternal(anAlias) && OperatorUIRegistry.showInGraphBuilder(anAlias)) {
-                    final String category = graphEx.getOperatorCategory(anAlias);
-                    JMenu menu = addMenu;
-                    if (!category.isEmpty()) {
-                        final String[] categoryPath = StringUtils.split(category, folderDelim, true);
-                        for (String folder : categoryPath) {
-                            menu = getMenuFolder(folder, menu);
-                        }
+                try {
+                    if (!graphEx.isOperatorInternal(anAlias) && OperatorUIRegistry.showInGraphBuilder(anAlias)) {
+                        entries.add(new String[]{anAlias, graphEx.getOperatorCategory(anAlias)});
                     }
-
-                    final JMenuItem item = new JMenuItem(anAlias, opIcon);
-                    item.setHorizontalTextPosition(JMenuItem.RIGHT);
-                    item.addActionListener(addListener);
-                    menu.add(item);
+                } catch (Exception e) {
+                    SystemUtils.LOG.log(Level.WARNING, "Unable to add operator " + anAlias + " to the menu", e);
                 }
             }
-            return true;
+            return entries;
+        }
+
+        @Override
+        protected void done() {
+            final List<String[]> entries;
+            try {
+                entries = get();
+            } catch (Exception e) {
+                SystemUtils.LOG.log(Level.SEVERE, "Unable to create the operator menu", e);
+                return;
+            }
+            for (String[] entry : entries) {
+                final String category = entry[1];
+                JMenu menu = addMenu;
+                if (category != null && !category.isEmpty()) {
+                    final String[] categoryPath = StringUtils.split(category, folderDelim, true);
+                    for (String folder : categoryPath) {
+                        menu = getMenuFolder(folder, menu);
+                    }
+                }
+
+                final JMenuItem item = new JMenuItem(entry[0], opIcon);
+                item.setHorizontalTextPosition(JMenuItem.RIGHT);
+                item.addActionListener(addListener);
+                menu.add(item);
+            }
         }
     }
 
@@ -163,21 +189,32 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
         return newMenu;
     }
 
+    private boolean isEditable() {
+        if (graphEx.isExecuting()) {
+            Toolkit.getDefaultToolkit().beep();
+            return false;
+        }
+        return true;
+    }
+
     private void addOperatorAction(String name) {
+        if (!isEditable()) return;
         final GraphNode newGraphNode = graphEx.addOperator(name);
-        newGraphNode.setPos(lastMousePos);
+        newGraphNode.setPos(lastMousePos != null ? lastMousePos : new Point(20, 20));
         repaint();
     }
 
     private void removeSourceAction(String id) {
-        if (selectedNode != null) {
-            final GraphNode source = graphEx.getGraphNodeList().findGraphNode(id);
-            selectedNode.disconnectOperatorSources(source.getID());
+        if (popupNode != null && isEditable()) {
+            // disconnect by id: the source may refer to a node that no longer exists
+            popupNode.disconnectOperatorSources(id);
+            graphEx.notifyConnection();
             repaint();
         }
     }
 
     private void autoConnectGraph() {
+        if (!isEditable()) return;
         if (!graphEx.getGraphNodeList().isGraphComplete()) {
             graphEx.autoConnectGraph();
             repaint();
@@ -192,23 +229,32 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
     public void actionPerformed(ActionEvent event) {
 
         final String name = event.getActionCommand();
+        final GraphNode node = popupNode;
+        if (node == null) {
+            return;
+        }
         switch (name) {
             case "Delete":
-                graphEx.removeOperator(selectedNode);
-                repaint();
+                if (isEditable()) {
+                    graphEx.removeOperator(node);
+                    if (selectedNode == node) {
+                        selectedNode = null;
+                    }
+                    repaint();
+                }
                 break;
             case "Operator Help":
-                callOperatorHelp(selectedNode.getID());
+                callOperatorHelp(node.getOperatorName());
                 break;
         }
     }
 
-    private void callOperatorHelp(final String id) {
-        FileObject file = ActionFileSystem.findOperatorFile(id);
+    private void callOperatorHelp(final String operatorName) {
+        FileObject file = ActionFileSystem.findOperatorFile(operatorName);
         if(file != null) {
             HelpDisplayer.show((String) file.getAttribute("helpId"));
         } else {
-            Dialogs.showWarning("Operator help for " + id +" not found.");
+            Dialogs.showWarning("Operator help for " + operatorName +" not found.");
         }
     }
 
@@ -218,13 +264,15 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
             final JPopupMenu popup = new JPopupMenu();
             popup.add(addMenu);
 
+            popupNode = findNode(e.getPoint());
+            final GraphNode selectedNode = popupNode;
             if (selectedNode != null) {
                 final JMenuItem item = new JMenuItem("Delete");
                 popup.add(item);
                 item.setHorizontalTextPosition(JMenuItem.RIGHT);
                 item.addActionListener(this);
 
-                if(actionFileSystem.getOperatorFile(selectedNode.getID()) != null) {
+                if(actionFileSystem.getOperatorFile(selectedNode.getOperatorName()) != null) {
                     final JMenuItem operatorHelp = new JMenuItem("Operator Help");
                     popup.add(operatorHelp);
                     operatorHelp.setHorizontalTextPosition(JMenuItem.RIGHT);
@@ -294,13 +342,12 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
      */
     private void drawGraph(Graphics2D g, GraphNode[] nodeList) {
 
-        if(nodeList.length == 0)
-            return;
-
         g.setFont(font);
-        if (showRightClickHelp) {
+        if (showRightClickHelp || nodeList.length == 0) {
             drawHelp(g);
         }
+        if(nodeList.length == 0)
+            return;
 
         for (GraphNode n : nodeList) {
 
@@ -351,9 +398,9 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
         showRightClickHelp = flag;
     }
 
-    private static void drawHelp(final Graphics g) {
-        final int x = (int) (g.getClipBounds().getWidth() / 2);
-        final int y = (int) (g.getClipBounds().getHeight() / 2);
+    private void drawHelp(final Graphics g) {
+        final int x = getWidth() / 2;
+        final int y = getHeight() / 2;
 
         final FontMetrics metrics = g.getFontMetrics();
         final String name = "Right click here to add an operator";
@@ -372,10 +419,12 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
     public void mousePressed(MouseEvent e) {
         checkPopup(e);
 
-        if (showHeadHotSpot) {
-            connectingSourceFromHead = true;
-        } else if (showTailHotSpot) {
-            connectingSourceFromTail = true;
+        if (connectSourceTargetNode != null && !graphEx.isExecuting()) {
+            if (showHeadHotSpot) {
+                connectingSourceFromHead = true;
+            } else if (showTailHotSpot) {
+                connectingSourceFromTail = true;
+            }
         }
 
         lastMousePos = e.getPoint();
@@ -409,21 +458,27 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
     public void mouseReleased(MouseEvent e) {
         checkPopup(e);
 
-        if (connectingSourceFromHead) {
-            final GraphNode n = findNode(e.getPoint());
-            if (n != null && selectedNode != n) {
-                connectSourceTargetNode.connectOperatorSource(n.getID());
-            }
-        } else if (connectingSourceFromTail) {
-            final GraphNode n = findNode(e.getPoint());
-            if (n != null && selectedNode != n) {
-                n.connectOperatorSource(connectSourceTargetNode.getID());
+        boolean connected = false;
+        final GraphNode n = findNode(e.getPoint());
+        if (connectSourceTargetNode != null && n != null && n != connectSourceTargetNode && !graphEx.isExecuting()) {
+            // head: the dragged-from node gets n as source; tail: n gets the dragged-from node as source
+            final GraphNode target = connectingSourceFromHead ? connectSourceTargetNode : n;
+            final GraphNode source = connectingSourceFromHead ? n : connectSourceTargetNode;
+            if (connectingSourceFromHead || connectingSourceFromTail) {
+                if (graphEx.getGraphNodeList().wouldCreateCycle(target, source)) {
+                    Toolkit.getDefaultToolkit().beep();
+                } else {
+                    target.connectOperatorSource(source.getID());
+                    connected = true;
+                }
             }
         }
         connectingSourceFromHead = false;
         connectingSourceFromTail = false;
         connectSourceTargetNode = null;
-        if (graphEx.getGraphNodeList().isGraphComplete()) {
+        showHeadHotSpot = false;
+        showTailHotSpot = false;
+        if (connected && graphEx.getGraphNodeList().isGraphComplete()) {
             graphEx.notifyConnection();
         }
 
@@ -437,9 +492,10 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
      */
     public void mouseDragged(MouseEvent e) {
 
-        if (selectedNode != null && !connectingSourceFromHead && !connectingSourceFromTail) {
-            final Point p = new Point(e.getX() - (lastMousePos.x - selectedNode.getPos().x),
-                    e.getY() - (lastMousePos.y - selectedNode.getPos().y));
+        if (selectedNode != null && lastMousePos != null && !connectingSourceFromHead && !connectingSourceFromTail) {
+            // keep nodes reachable: never drag to negative coordinates
+            final Point p = new Point(Math.max(0, e.getX() - (lastMousePos.x - selectedNode.getPos().x)),
+                    Math.max(0, e.getY() - (lastMousePos.y - selectedNode.getPos().y)));
             selectedNode.setPos(p);
             lastMousePos = e.getPoint();
             repaint();
@@ -486,9 +542,13 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
         }
     }
 
+    /**
+     * Finds the top-most node at p (nodes are painted in list order, so the last one is on top).
+     */
     private GraphNode findNode(Point p) {
-
-        for (GraphNode n : graphEx.getGraphNodes()) {
+        final GraphNode[] nodes = graphEx.getGraphNodes();
+        for (int i = nodes.length - 1; i >= 0; i--) {
+            final GraphNode n = nodes[i];
             if (isWithinRect(n.getPos(), n.getWidth(), n.getHeight(), p))
                 return n;
         }

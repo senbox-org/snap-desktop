@@ -49,6 +49,8 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.logging.Level;
 
 /**
  * Provides the dialog for excuting multiple graph from one user interface
@@ -66,7 +68,7 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
     private final JProgressBar progressBar;
     private LabelBarProgressMonitor progBarMonitor = null;
 
-    private boolean isProcessing = false;
+    private volatile boolean isProcessing = false;
 
     protected static final String TMP_FILENAME = "tmp_intermediate";
 
@@ -130,6 +132,7 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
 
     @Override
     public void hide() {
+        cancelProcessing();
         ioPanel.releaseProducts();
         super.hide();
     }
@@ -151,6 +154,15 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
     @Override
     protected void onClose() {
         cancelProcessing();
+        if (!isProcessing) {
+            for (GraphExecuter gex : graphExecuterList) {
+                try {
+                    gex.disposeGraphContext();
+                } catch (Exception e) {
+                    SystemUtils.LOG.log(Level.WARNING, "Unable to dispose graph context", e);
+                }
+            }
+        }
 
         super.onClose();
     }
@@ -175,8 +187,11 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
             SystemUtils.freeAllMemory();
 
             progressBar.setValue(0);
+            progBarMonitor.reset();
 
-            final SwingWorker processThread = new ProcessThread(progBarMonitor);
+            isProcessing = true;
+            getButton(ID_APPLY).setEnabled(false);
+            final SwingWorker<GraphExecuter.ExecutionStatus, String> processThread = new ProcessThread(progBarMonitor);
             processThread.execute();
 
         } else {
@@ -211,10 +226,11 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
      * @param file     the graph file to load
      */
     public void loadGraph(final GraphExecuter executer, final File file) {
-        try {
-            executer.loadGraph(new FileInputStream(file), file, true, true);
+        try (FileInputStream in = new FileInputStream(file)) {
+            executer.loadGraph(in, file, true, true);
 
         } catch (Exception e) {
+            SystemUtils.LOG.log(Level.WARNING, "Unable to load graph " + file, e);
             showErrorDialog(e.getMessage());
         }
     }
@@ -241,9 +257,13 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
             assignParameters();
             // first graph must pass
             result = graphExecuterList.get(0).initGraph();
+            if (!result) {
+                statusLabel.setText("Graph is incomplete");
+            }
 
         } catch (Exception e) {
-            statusLabel.setText(e.getMessage());
+            SystemUtils.LOG.log(Level.FINE, "Validation failed", e);
+            statusLabel.setText(GraphExecuter.messageOf(e));
             result = false;
         }
         return result;
@@ -289,10 +309,14 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
                 if (desc != null && !desc.isEmpty())
                     System.out.println("Processing " + graphEx.getGraphDescription());
 
-                graphEx.initGraph();
-
-                graphEx.executeGraph(ProgressMonitor.NULL);
-                graphEx.disposeGraphContext();
+                try {
+                    if (!graphEx.initGraph()) {
+                        throw new OperatorException("Graph is incomplete");
+                    }
+                    graphEx.executeGraph(ProgressMonitor.NULL);
+                } finally {
+                    graphEx.disposeGraphContext();
+                }
             }
 
             cleanUpTempFiles();
@@ -303,72 +327,89 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
 
     /////
 
-    private class ProcessThread extends SwingWorker<Boolean, Object> {
+    private class ProcessThread extends SwingWorker<GraphExecuter.ExecutionStatus, String> {
 
         private final ProgressMonitor pm;
-        private Date executeStartTime = null;
-        private boolean errorOccured = false;
+        private final Date executeStartTime = Calendar.getInstance().getTime();
 
         public ProcessThread(final ProgressMonitor pm) {
             this.pm = pm;
         }
 
         @Override
-        protected Boolean doInBackground() throws Exception {
+        protected GraphExecuter.ExecutionStatus doInBackground() throws Exception {
 
             pm.beginTask("Processing Graph...", 100 * graphExecuterList.size());
             try {
-                executeStartTime = Calendar.getInstance().getTime();
-                isProcessing = true;
-
                 for (GraphExecuter graphEx : graphExecuterList) {
+                    // the graphs are chained: never run a later graph on an incomplete intermediate product
+                    if (pm.isCanceled()) {
+                        return GraphExecuter.ExecutionStatus.CANCELLED;
+                    }
                     final String desc = graphEx.getGraphDescription();
                     if (desc != null && !desc.isEmpty())
-                        statusLabel.setText("Processing " + graphEx.getGraphDescription());
+                        publish("Processing " + graphEx.getGraphDescription());
 
-                    graphEx.initGraph();
-
-                    graphEx.executeGraph(SubProgressMonitor.create(pm, 100));
-                    graphEx.disposeGraphContext();
+                    try {
+                        if (!graphEx.initGraph()) {
+                            throw new GraphException("Graph is incomplete");
+                        }
+                        if (graphEx.executeGraph(SubProgressMonitor.create(pm, 100)) == GraphExecuter.ExecutionStatus.CANCELLED) {
+                            return GraphExecuter.ExecutionStatus.CANCELLED;
+                        }
+                    } finally {
+                        graphEx.disposeGraphContext();
+                    }
                 }
-
-            } catch (Exception e) {
-                System.out.print(e.getMessage());
-                if (e.getMessage() != null && !e.getMessage().isEmpty())
-                    statusLabel.setText(e.getMessage());
-                else
-                    statusLabel.setText(e.toString());
-                errorOccured = true;
+                return GraphExecuter.ExecutionStatus.COMPLETED;
             } finally {
-                isProcessing = false;
                 pm.done();
-                if (SnapApp.getDefault().getPreferences().getBoolean(GPF.BEEP_AFTER_PROCESSING_PROPERTY, false)) {
-                    Toolkit.getDefaultToolkit().beep();
-                }
             }
-            return true;
+        }
+
+        @Override
+        protected void process(final List<String> chunks) {
+            if (!chunks.isEmpty()) {
+                statusLabel.setText(chunks.get(chunks.size() - 1));
+            }
         }
 
         @Override
         public void done() {
-            if (!errorOccured) {
-                final Date now = Calendar.getInstance().getTime();
-                final long diff = (now.getTime() - executeStartTime.getTime()) / 1000;
-                if (diff > 120) {
-                    final float minutes = diff / 60f;
-                    statusLabel.setText("Processing completed in " + minutes + " minutes");
+            isProcessing = false;
+            getButton(ID_APPLY).setEnabled(true);
+            try {
+                final GraphExecuter.ExecutionStatus status = get();
+                if (status == GraphExecuter.ExecutionStatus.CANCELLED) {
+                    statusLabel.setText("Processing cancelled");
                 } else {
-                    statusLabel.setText("Processing completed in " + diff + " seconds");
-                }
+                    final Date now = Calendar.getInstance().getTime();
+                    final long diff = (now.getTime() - executeStartTime.getTime()) / 1000;
+                    if (diff > 120) {
+                        final float minutes = diff / 60f;
+                        statusLabel.setText("Processing completed in " + minutes + " minutes");
+                    } else {
+                        statusLabel.setText("Processing completed in " + diff + " seconds");
+                    }
 
-                SystemUtils.freeAllMemory();
+                    SystemUtils.freeAllMemory();
 
-                if (ioPanel.isOpenInAppSelected()) {
-                    final GraphExecuter graphEx = graphExecuterList.get(graphExecuterList.size() - 1);
-                    openTargetProducts(graphEx.getProductsToOpenInDAT());
+                    if (ioPanel.isOpenInAppSelected()) {
+                        final GraphExecuter graphEx = graphExecuterList.get(graphExecuterList.size() - 1);
+                        openTargetProducts(graphEx.getProductsToOpenInDAT());
+                    }
+                    if (SnapApp.getDefault().getPreferences().getBoolean(GPF.BEEP_AFTER_PROCESSING_PROPERTY, false)) {
+                        Toolkit.getDefaultToolkit().beep();
+                    }
                 }
+            } catch (Exception e) {
+                final Throwable cause = e instanceof ExecutionException && e.getCause() != null ? e.getCause() : e;
+                SystemUtils.LOG.log(Level.SEVERE, "Processing failed", cause);
+                statusLabel.setText(GraphExecuter.messageOf(cause));
+                showErrorDialog("Processing failed:\n" + GraphExecuter.messageOf(cause));
+            } finally {
+                cleanUpTempFiles();
             }
-            cleanUpTempFiles();
         }
     }
 

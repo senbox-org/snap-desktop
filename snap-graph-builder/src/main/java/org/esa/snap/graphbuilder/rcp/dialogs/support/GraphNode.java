@@ -17,9 +17,12 @@ package org.esa.snap.graphbuilder.rcp.dialogs.support;
 
 import com.bc.ceres.binding.ConversionException;
 import com.bc.ceres.binding.Converter;
+import com.bc.ceres.binding.ConverterRegistry;
 import com.bc.ceres.binding.Property;
 import com.bc.ceres.binding.PropertyContainer;
 import com.bc.ceres.binding.PropertyDescriptor;
+import com.bc.ceres.binding.ValidationException;
+import com.bc.ceres.binding.dom.DefaultDomConverter;
 import com.bc.ceres.binding.dom.DomConverter;
 import com.bc.ceres.binding.dom.DomElement;
 import com.bc.ceres.binding.dom.XppDomElement;
@@ -37,10 +40,14 @@ import org.esa.snap.graphbuilder.gpf.ui.UIValidation;
 
 import java.awt.*;
 import java.awt.geom.Rectangle2D;
+import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.logging.Level;
 
 /**
  * Represents a node of the graph for the GraphBuilder
@@ -53,6 +60,10 @@ public class GraphNode {
     private final Node node;
     private final Map<String, Object> parameterMap = new HashMap<>(10);
     private OperatorUI operatorUI = null;
+    // false when the operator is not installed: its configuration is then never rewritten
+    private boolean operatorKnown = false;
+    // parameter names (and aliases) declared by the operator
+    private final Set<String> knownParameterNames = new HashSet<>();
 
     private int nodeWidth = 60;
     private int nodeHeight = 25;
@@ -85,12 +96,29 @@ public class GraphNode {
 
     private void initParameters() throws IllegalArgumentException {
 
+        if (node.getConfiguration() == null) {
+            // gpt accepts nodes without <parameters>
+            node.setConfiguration(new XppDomElement("parameters"));
+        }
+
         final OperatorSpi operatorSpi = GPF.getDefaultInstance().getOperatorSpiRegistry().getOperatorSpi(node.getOperatorName());
-        if (operatorSpi == null) return;
+        if (operatorSpi == null) {
+            SystemUtils.LOG.warning("Operator " + node.getOperatorName() + " of node " + node.getId() +
+                    " is not installed; its parameters are kept unchanged");
+            return;
+        }
+        operatorKnown = true;
 
         final ParameterDescriptorFactory parameterDescriptorFactory = new ParameterDescriptorFactory();
         final PropertyContainer valueContainer = PropertyContainer.createMapBacked(parameterMap,
                 operatorSpi.getOperatorClass(), parameterDescriptorFactory);
+        for (Property p : valueContainer.getProperties()) {
+            final PropertyDescriptor descriptor = p.getDescriptor();
+            knownParameterNames.add(descriptor.getName());
+            if (descriptor.getAlias() != null) {
+                knownParameterNames.add(descriptor.getAlias());
+            }
+        }
 
         final DomElement config = node.getConfiguration();
         final int count = config.getChildCount();
@@ -98,16 +126,18 @@ public class GraphNode {
             final DomElement child = config.getChild(i);
             final String name = child.getName();
             final String value = child.getValue();
-            if (name == null || value == null || value.startsWith("$")) {
+            if (name == null || isTemplateElement(child)) {
                 continue;
             }
 
             try {
                 if (child.getChildCount() == 0) {
+                    if (value == null) {
+                        continue;
+                    }
                     final Converter converter = getConverter(valueContainer, name);
                     if (converter == null) {
                         final String msg = "Graph parameter " + name + " not found for Operator " + operatorSpi.getOperatorAlias();
-                        //throw new IllegalArgumentException(msg);
                         SystemUtils.LOG.warning(msg);
                     } else {
                         parameterMap.put(name, converter.parse(value));
@@ -119,29 +149,74 @@ public class GraphNode {
                             final Object obj = domConverter.convertDomToValue(child, null);
                             parameterMap.put(name, obj);
                         } catch (Exception e) {
-                            SystemUtils.LOG.warning(e.getMessage());
+                            SystemUtils.LOG.log(Level.WARNING, "Unable to convert graph parameter " + name, e);
                         }
                     } else {
-                        final Converter converter = getConverter(valueContainer, name);
-                        final Object[] objArray = new Object[child.getChildCount()];
-                        int c = 0;
-                        for (DomElement ch : child.getChildren()) {
-                            final String v = ch.getValue();
-
-                            if (converter != null) {
-                                objArray[c++] = converter.parse(v);
-                            } else {
-                                objArray[c++] = v;
-                            }
-                        }
-                        parameterMap.put(name, objArray);
+                        final PropertyDescriptor descriptor = getDescriptor(valueContainer, name);
+                        final Object array = parseArray(descriptor, child);
+                        parameterMap.put(name, array);
                     }
                 }
 
-            } catch (ConversionException e) {
-                throw new IllegalArgumentException(name);
+            } catch (ConversionException | ValidationException e) {
+                throw new IllegalArgumentException("Invalid value for parameter " + name + " of node " +
+                        node.getId() + ": " + e.getMessage(), e);
             }
         }
+    }
+
+    /**
+     * Parses an array parameter written element-wise. The array is created with the declared component type
+     * (e.g. String[], int[], BandDescriptor[]), not as an untyped Object[].
+     */
+    private static Object parseArray(final PropertyDescriptor descriptor, final DomElement child)
+            throws ConversionException, ValidationException {
+        final DomElement[] items = child.getChildren();
+        Class<?> componentType = Object.class;
+        Converter converter = null;
+        if (descriptor != null && descriptor.getType().isArray()) {
+            componentType = descriptor.getType().getComponentType();
+            converter = ConverterRegistry.getInstance().getConverter(componentType);
+        } else if (descriptor != null) {
+            converter = descriptor.getConverter();
+        }
+        final Object array = Array.newInstance(componentType, items.length);
+        for (int i = 0; i < items.length; i++) {
+            final DomElement item = items[i];
+            final Object value;
+            if (converter != null) {
+                value = item.getValue() == null ? null : converter.parse(item.getValue());
+            } else if (componentType != Object.class && item.getChildCount() > 0) {
+                // structure items such as BandMathsOp.BandDescriptor / Variable
+                value = new DefaultDomConverter(componentType, new ParameterDescriptorFactory()).convertDomToValue(item, null);
+            } else {
+                value = item.getValue();
+            }
+            if (value != null || !componentType.isPrimitive()) {
+                Array.set(array, i, value);
+            }
+        }
+        return array;
+    }
+
+    /**
+     * Elements the GraphBuilder UI cannot represent and which must be written back unchanged:
+     * gpt template variables ({@code $input}) and references to other parameters ({@code refid}).
+     */
+    private static boolean isTemplateElement(final DomElement element) {
+        final String value = element.getValue();
+        return (value != null && value.trim().startsWith("$")) || element.getAttribute("refid") != null;
+    }
+
+    private static PropertyDescriptor getDescriptor(final PropertyContainer valueContainer, final String name) {
+        for (Property p : valueContainer.getProperties()) {
+            final PropertyDescriptor descriptor = p.getDescriptor();
+            if (descriptor != null && (descriptor.getName().equals(name) ||
+                    (descriptor.getAlias() != null && descriptor.getAlias().equals(name)))) {
+                return descriptor;
+            }
+        }
+        return null;
     }
 
     private static Converter getConverter(final PropertyContainer valueContainer, final String name) {
@@ -179,20 +254,85 @@ public class GraphNode {
                 displayParameters = params;
                 final XppDom dpElem = displayParameters.getChild("displayPosition");
                 if (dpElem != null) {
-                    displayPosition.x = (int) Float.parseFloat(dpElem.getAttribute("x"));
-                    displayPosition.y = (int) Float.parseFloat(dpElem.getAttribute("y"));
+                    displayPosition.x = parseCoordinate(dpElem.getAttribute("x"));
+                    displayPosition.y = parseCoordinate(dpElem.getAttribute("y"));
                 }
                 return;
             }
         }
     }
 
+    private static int parseCoordinate(final String value) {
+        if (value == null) {
+            return 0;
+        }
+        try {
+            final float f = Float.parseFloat(value.trim());
+            return Float.isFinite(f) ? Math.max(0, (int) f) : 0;
+        } catch (NumberFormatException e) {
+            SystemUtils.LOG.warning("Invalid node display position " + value);
+            return 0;
+        }
+    }
+
+    /**
+     * Rewrites the node configuration from the operator UI. The UI is authoritative for every parameter the
+     * operator declares. Elements it cannot represent are carried over unchanged: parameters unknown to the
+     * installed operator, gpt template variables and refid references. Nodes whose operator is not installed
+     * keep their configuration as loaded.
+     */
     void updateParameters() throws GraphException {
-        if (operatorUI != null) {
+        // a UI whose tab was never created has no parameters yet: the configuration is kept as loaded
+        if (operatorUI != null && operatorKnown && operatorUI.getParameters() != null) {
+            final XppDomElement uiConfig = new XppDomElement("parameters");
+            updateParameterMap(uiConfig);
+
+            final DomElement oldConfig = node.getConfiguration();
+            final DomElement[] oldChildren = oldConfig != null ? oldConfig.getChildren() : new DomElement[0];
+            final Set<String> templateNames = new HashSet<>();
+            for (DomElement oldChild : oldChildren) {
+                if (oldChild.getName() != null && isTemplateElement(oldChild)) {
+                    templateNames.add(oldChild.getName());
+                }
+            }
+
             final XppDomElement config = new XppDomElement("parameters");
-            updateParameterMap(config);
+            for (DomElement child : uiConfig.getChildren()) {
+                if (!templateNames.contains(child.getName())) {
+                    config.addChild(copyOf(child));
+                }
+            }
+            for (DomElement oldChild : oldChildren) {
+                final String name = oldChild.getName();
+                if (name == null) {
+                    continue;
+                }
+                if (templateNames.contains(name) ||
+                        (!knownParameterNames.contains(name) && config.getChild(name) == null)) {
+                    config.addChild(copyOf(oldChild));
+                }
+            }
             node.setConfiguration(config);
         }
+    }
+
+    static DomElement copyOf(final DomElement element) {
+        final XppDomElement copy = new XppDomElement(element.getName());
+        for (String attr : element.getAttributeNames()) {
+            copy.setAttribute(attr, element.getAttribute(attr));
+        }
+        if (element.getChildCount() == 0) {
+            copy.setValue(element.getValue());
+        } else {
+            for (DomElement child : element.getChildren()) {
+                copy.addChild(copyOf(child));
+            }
+        }
+        return copy;
+    }
+
+    boolean isOperatorKnown() {
+        return operatorKnown;
     }
 
     void assignParameters(final XppDom presentationXML) throws GraphException {
@@ -301,6 +441,9 @@ public class GraphNode {
     }
 
     public Map<String, Object> getOperatorUIParameterMap() {
+        if (this.operatorUI == null) {
+            return parameterMap;
+        }
         this.operatorUI.updateParameters();
         return this.operatorUI.getParameters();
     }
@@ -337,28 +480,114 @@ public class GraphNode {
         }
     }
 
+    /**
+     * Connects the node with the given id as a source. Connecting an existing source is a no-op, so the order of
+     * sources (reference/secondary for stacking operators) is never changed. Source names are unique.
+     */
     public void connectOperatorSource(final String id) {
-        if(!canConnect()) {
+        if(!canConnect() || id == null || id.equalsIgnoreCase(node.getId())) {
             return;
         }
 
-        // check if already a source for this node
-        disconnectOperatorSources(id);
-
-        //check if connected sources exists
-        String cntStr = "";
-        if(node.getSources().length > 0) {
-            cntStr = "."+node.getSources().length;
+        if (isSource(id)) {
+            return;
         }
 
-        final NodeSource ns = new NodeSource("sourceProduct"+cntStr, id);
-        node.addSource(ns);
+        node.addSource(new NodeSource(createUniqueSourceName(), id));
+    }
+
+    private String createUniqueSourceName() {
+        final Set<String> names = new HashSet<>();
+        for (NodeSource ns : node.getSources()) {
+            names.add(ns.getName());
+        }
+        if (!names.contains("sourceProduct")) {
+            return "sourceProduct";
+        }
+        int cnt = 1;
+        while (names.contains("sourceProduct." + cnt)) {
+            ++cnt;
+        }
+        return "sourceProduct." + cnt;
+    }
+
+    /**
+     * Replaces every source reference to oldID by newID, keeping position and name.
+     * If newID is already a source, the old reference is dropped instead.
+     */
+    void replaceOperatorSource(final String oldID, final String newID) {
+        final NodeSource[] sources = node.getSources();
+        boolean alreadySource = false;
+        for (NodeSource ns : sources) {
+            if (ns.getSourceNodeId().equalsIgnoreCase(newID)) {
+                alreadySource = true;
+            }
+        }
+        boolean changed = false;
+        final List<NodeSource> newSources = new ArrayList<>(sources.length);
+        for (NodeSource ns : sources) {
+            if (ns.getSourceNodeId().equalsIgnoreCase(oldID)) {
+                changed = true;
+                if (!alreadySource) {
+                    newSources.add(new NodeSource(ns.getName(), newID));
+                    alreadySource = true;
+                }
+            } else {
+                newSources.add(ns);
+            }
+        }
+        if (changed) {
+            for (NodeSource ns : sources) {
+                node.removeSource(ns);
+            }
+            for (NodeSource ns : newSources) {
+                node.addSource(ns);
+            }
+        }
+    }
+
+    /**
+     * Inserts newID as a source directly before the first reference to existingID (appends if there is none).
+     */
+    void insertOperatorSourceBefore(final String existingID, final String newID) {
+        if (!canConnect() || isSource(newID)) {
+            return;
+        }
+        final NodeSource[] sources = node.getSources();
+        final NodeSource newSource = new NodeSource(createUniqueSourceName(), newID);
+        final List<NodeSource> newSources = new ArrayList<>(sources.length + 1);
+        boolean inserted = false;
+        for (NodeSource ns : sources) {
+            if (!inserted && ns.getSourceNodeId().equalsIgnoreCase(existingID)) {
+                newSources.add(newSource);
+                inserted = true;
+            }
+            newSources.add(ns);
+        }
+        if (!inserted) {
+            newSources.add(newSource);
+        }
+        for (NodeSource ns : sources) {
+            node.removeSource(ns);
+        }
+        for (NodeSource ns : newSources) {
+            node.addSource(ns);
+        }
+    }
+
+    private boolean isSource(final String id) {
+        for (NodeSource ns : node.getSources()) {
+            if (ns.getSourceNodeId().equalsIgnoreCase(id)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void disconnectOperatorSources(final String id) {
 
         for (NodeSource ns : node.getSources()) {
-            if (ns.getSourceNodeId().equals(id)) {
+            if (ns.getSourceNodeId().equalsIgnoreCase(id)) {
                 node.removeSource(ns);
             }
         }
@@ -375,7 +604,7 @@ public class GraphNode {
 
         final NodeSource[] sources = node.getSources();
         for (NodeSource ns : sources) {
-            if (ns.getSourceNodeId().equals(source.getID())) {
+            if (ns.getSourceNodeId().equalsIgnoreCase(source.getID())) {
                 return true;
             }
         }
@@ -432,9 +661,11 @@ public class GraphNode {
 
         Shape clipShape = new Rectangle(x, y, nodeWidth, nodeHeight);
 
+        final Composite oldComposite = g.getComposite();
         g.setComposite(AlphaComposite.SrcAtop);
         g.setPaint(new GradientPaint(x, y, col, x + nodeWidth, y + nodeHeight, col.darker()));
         g.fill(clipShape);
+        g.setComposite(oldComposite);
 
         g.setColor(Color.blue);
         g.draw3DRect(x, y, nodeWidth - 1, nodeHeight - 1, true);

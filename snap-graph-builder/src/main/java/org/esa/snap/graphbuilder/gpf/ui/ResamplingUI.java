@@ -101,6 +101,12 @@ public class ResamplingUI extends BaseOperatorUI {
     private boolean updatingTargetWidthAndHeight = false;
 
     private BandResamplingPreset[] bandResamplingPresets;
+    // per-band resampling of the graph, written back unchanged unless the advanced definition is used
+    private Object loadedBandResamplings = null;
+    private static final String[] MANAGED_PARAMETERS = {"referenceBand", "referenceBandName", "targetWidth",
+            "targetHeight", "targetResolution", "upsampling", "downsampling", "flagDownsampling",
+            "upsamplingMethod", "downsamplingMethod", "flagDownsamplingMethod", "resampleOnPyramidLevels",
+            "bandResamplings"};
     private OutlineModel mdl = null;
     private JCheckBox advancedMethodCheckBox;
     private JPanel advancedMethodDefinitionPanel;
@@ -193,10 +199,14 @@ public class ResamplingUI extends BaseOperatorUI {
             targetResolutionPanel.resolutionSpinner.setValue(100);
         }
 
-        upsamplingCombo.setSelectedItem(upsamplingParam);
-        downsamplingCombo.setSelectedItem(downsamplingParam);
-        flagDownsamplingCombo.setSelectedItem(flagDownParam);
-        pyramidLevelCheckBox.setSelected(pyramidParam);
+        // parameters missing in the graph keep the defaults of the UI (= operator defaults)
+        if (upsamplingParam != null) upsamplingCombo.setSelectedItem(upsamplingParam);
+        if (downsamplingParam != null) downsamplingCombo.setSelectedItem(downsamplingParam);
+        if (flagDownParam != null) flagDownsamplingCombo.setSelectedItem(flagDownParam);
+        pyramidLevelCheckBox.setSelected(pyramidParam == null || pyramidParam);
+        if (loadedBandResamplings == null) {
+            loadedBandResamplings = paramMap.get(BAND_RESAMPLINGS_PARAMETER_NAME);
+        }
 
 
         updateResamplingPreset();
@@ -209,6 +219,17 @@ public class ResamplingUI extends BaseOperatorUI {
 
     @Override
     public UIValidation validateParameters() {
+        if (referenceBandButton.isSelected()) {
+            if (referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem() == null && referenceBandParam == null)
+                return new UIValidation(UIValidation.State.ERROR, "Select a reference band");
+        } else if (widthAndHeightButton.isSelected()) {
+            if (((Number) targetWidthAndHeightPanel.widthSpinner.getValue()).intValue() < 1 ||
+                    ((Number) targetWidthAndHeightPanel.heightSpinner.getValue()).intValue() < 1)
+                return new UIValidation(UIValidation.State.ERROR, "Target width and height must be at least 1");
+        } else if (resolutionButton.isSelected()) {
+            if (((Number) targetResolutionPanel.resolutionSpinner.getValue()).intValue() < 1)
+                return new UIValidation(UIValidation.State.ERROR, "Target resolution must be at least 1");
+        }
         return new UIValidation(UIValidation.State.OK, "");
     }
 
@@ -216,7 +237,10 @@ public class ResamplingUI extends BaseOperatorUI {
     public void updateParameters() {
 
         updateResamplingPreset();
-        paramMap.clear();
+        // only the parameters of this UI are rewritten; others (e.g. resamplingPreset) are kept
+        for (String key : MANAGED_PARAMETERS) {
+            paramMap.remove(key);
+        }
         //if we use always target width and height because this way, there are no errors when changing sources (for example, the name of the band could not be found)
         if (referenceBandButton.isSelected() /*&& referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem() != null*/) {
             if(referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem() != null) {
@@ -240,6 +264,9 @@ public class ResamplingUI extends BaseOperatorUI {
 
         if(advancedMethodCheckBox.isSelected() && hasSourceProducts()) {
             paramMap.put(BAND_RESAMPLINGS_PARAMETER_NAME, generateBandResamplings (sourceProducts[0]));
+            loadedBandResamplings = null;
+        } else if (loadedBandResamplings != null) {
+            paramMap.put(BAND_RESAMPLINGS_PARAMETER_NAME, loadedBandResamplings);
         } else {
             paramMap.remove(BAND_RESAMPLINGS_PARAMETER_NAME);
         }
@@ -444,7 +471,7 @@ public class ResamplingUI extends BaseOperatorUI {
                     changebandResamplingPresets = true;
                 }
                 for(String row : myModel.getRows()) {
-                    if(row.equals("Bands") || product.getAutoGrouping().contains(row)) {
+                    if(row.equals("Bands") || (product.getAutoGrouping() != null && product.getAutoGrouping().contains(row))) {
                         continue;
                     }
                     boolean found = false;
@@ -618,9 +645,9 @@ public class ResamplingUI extends BaseOperatorUI {
                 final RasterDataNode node = getAnyRasterDataNode(selectedProduct);
                 int targetWidth = 0;
                 int targetHeight = 0;
-                if (node != null) {
-                    final int resolution = Integer.parseInt(resolutionSpinner.getValue().toString());
-                    final double nodeResolution = node.getImageToModelTransform().getScaleX();
+                final int resolution = Integer.parseInt(resolutionSpinner.getValue().toString());
+                if (node != null && resolution > 0) {
+                    final double nodeResolution = Math.abs(node.getImageToModelTransform().getScaleX());
                     targetWidth = (int) (node.getRasterWidth() * (nodeResolution / resolution));
                     targetHeight = (int) (node.getRasterHeight() * (nodeResolution / resolution));
                 }
@@ -640,7 +667,8 @@ public class ResamplingUI extends BaseOperatorUI {
         private int determineResolutionFromProduct(Product product) {
             final RasterDataNode node = getAnyRasterDataNode(product);
             if (node != null) {
-                return (int) node.getImageToModelTransform().getScaleX();
+                // never 0: resolutions below 1 (e.g. degrees) cannot be given as integer
+                return Math.max(1, (int) Math.round(Math.abs(node.getImageToModelTransform().getScaleX())));
             }
             return 1;
         }
@@ -897,6 +925,10 @@ public class ResamplingUI extends BaseOperatorUI {
         loadButton.addActionListener(new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {
+                if (!hasSourceProducts() || bandResamplingPresets == null) {
+                    AbstractDialog.showWarningDialog(panel, "Connect a source product first.", "Resampling preset");
+                    return;
+                }
 
                 SnapFileChooser fileChooser = new SnapFileChooser(SystemUtils.getAuxDataPath().resolve(ResamplingUtils.RESAMPLING_PRESET_FOLDER).toFile());
                 fileChooser.setAcceptAllFileFilterUsed(true);
@@ -965,6 +997,10 @@ public class ResamplingUI extends BaseOperatorUI {
         saveButton.addActionListener(new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {
+                if (!hasSourceProducts()) {
+                    AbstractDialog.showWarningDialog(panel, "Connect a source product first.", "Resampling preset");
+                    return;
+                }
 
                 SnapFileChooser fileChooser = new SnapFileChooser(SystemUtils.getAuxDataPath().resolve(ResamplingUtils.RESAMPLING_PRESET_FOLDER).toFile());
                 fileChooser.setAcceptAllFileFilterUsed(true);

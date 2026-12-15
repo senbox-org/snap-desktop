@@ -15,6 +15,9 @@
  */
 package org.esa.snap.graphbuilder.gpf.ui;
 
+import java.util.Arrays;
+import org.esa.snap.core.util.SystemUtils;
+import org.locationtech.jts.geom.Envelope;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.metadata.MetadataInspector;
 import org.esa.snap.ui.product.ProductSubsetByPolygonUiComponents;
@@ -72,6 +75,11 @@ public class SubsetUI extends BaseOperatorUI {
     private final JTextField geoText = new JTextField("");
     private final JButton geoUpdateButton = new JButton("Update");
     private Geometry geoRegion = null;
+    // a loaded or typed geographic region that is not the rectangle of the world map selection; written unchanged
+    // as long as the selection still is its bounding box
+    private Geometry customGeoRegion = null;
+    private String lastGeoText = "";
+    private boolean invalidNumber = false;
     private Polygon polygonRegion = null;
     private File vectorFile = null;
     private static final int MIN_SUBSET_SIZE = 1;
@@ -200,9 +208,9 @@ public class SubsetUI extends BaseOperatorUI {
             final int productSceneRasterWidth = sourceProducts[0].getSceneRasterWidth();
             final int productSceneRasterHeight = sourceProducts[0].getSceneRasterHeight();
             if (region == null || region.width == 0 || (currentSceneRasterWidth > 0 && currentSceneRasterWidth != productSceneRasterWidth))
-                width.setText(String.valueOf(productSceneRasterWidth - Integer.valueOf(regionX.getText())));
+                width.setText(String.valueOf(Math.max(1, productSceneRasterWidth - parseInt(regionX.getText(), 0))));
             if (region == null || region.height == 0 || (currentSceneRasterWidth > 0 && currentSceneRasterHeight != productSceneRasterHeight))
-                height.setText(String.valueOf(productSceneRasterHeight - Integer.valueOf(regionY.getText())));
+                height.setText(String.valueOf(Math.max(1, productSceneRasterHeight - parseInt(regionY.getText(), 0))));
 
             currentProductSize = sourceProducts[0].getSceneRasterSize();
             worldMapUI.getModel().setAutoZoomEnabled(true);
@@ -222,9 +230,7 @@ public class SubsetUI extends BaseOperatorUI {
         geoRegion = (Geometry) paramMap.get("geoRegion");
         if (geoRegion != null) {
 
-            final Coordinate coord[] = geoRegion.getCoordinates();
-            worldMapUI.setSelectionStart((float) coord[0].y, (float) coord[0].x);
-            worldMapUI.setSelectionEnd((float) coord[2].y, (float) coord[2].x);
+            setSelectionFromGeometry(geoRegion);
 
             getGeoRegion();
 
@@ -255,7 +261,46 @@ public class SubsetUI extends BaseOperatorUI {
 
     @Override
     public UIValidation validateParameters() {
+        invalidNumber = false;
+        for (JTextField field : new JTextField[]{regionX, regionY, width, height}) {
+            parseInt(field.getText(), 0);
+        }
+        if (invalidNumber) {
+            return new UIValidation(UIValidation.State.ERROR, "The pixel region must be given as integer numbers");
+        }
+        if (geoCoordRadio.isSelected()) {
+            getGeoRegion();
+            if (geoRegion == null || geoRegion.isEmpty() || geoRegion.getArea() <= 0) {
+                return new UIValidation(UIValidation.State.ERROR, "Select a geographic region on the world map or enter it as WKT");
+            }
+        }
         return new UIValidation(UIValidation.State.OK, "");
+    }
+
+    /**
+     * Parses an integer text field value; returns the default for an empty text and flags invalid input.
+     */
+    private int parseInt(final String text, final int defaultValue) {
+        if (text == null || text.trim().isEmpty()) {
+            return defaultValue;
+        }
+        try {
+            return Integer.parseInt(text.trim());
+        } catch (NumberFormatException e) {
+            invalidNumber = true;
+            return defaultValue;
+        }
+    }
+
+    /**
+     * Clamps an interval [offset, offset + size) to [0, rasterSize): 0 <= offset < rasterSize, 1 <= size.
+     *
+     * @return {offset, size}
+     */
+    static int[] clampInterval(int offset, int size, final int rasterSize) {
+        offset = Math.max(0, Math.min(offset, rasterSize - 1));
+        size = Math.max(1, Math.min(size, rasterSize - offset));
+        return new int[]{offset, size};
     }
 
     @Override
@@ -302,22 +347,25 @@ public class SubsetUI extends BaseOperatorUI {
         if (subSamplingYStr != null && !subSamplingYStr.isEmpty())
             paramMap.put("subSamplingY", Integer.parseInt(subSamplingYStr));
 
-        final String regionXStr = regionX.getText();
-        if (regionXStr != null && !regionXStr.isEmpty())
-            x = Integer.parseInt(regionXStr);
-        final String regionYStr = regionY.getText();
-        if (regionYStr != null && !regionYStr.isEmpty())
-            y = Integer.parseInt(regionYStr);
-        final String widthStr = width.getText();
-        if (widthStr != null && !widthStr.isEmpty())
-            w = Integer.parseInt(widthStr);
-        final String heightStr = height.getText();
-        if (heightStr != null && !heightStr.isEmpty())
-            h = Integer.parseInt(heightStr);
+        final boolean pixelFieldsEmpty = regionX.getText().trim().isEmpty() && regionY.getText().trim().isEmpty() &&
+                width.getText().trim().isEmpty() && height.getText().trim().isEmpty();
+        x = parseInt(regionX.getText(), x);
+        y = parseInt(regionY.getText(), y);
+        w = parseInt(width.getText(), w);
+        h = parseInt(height.getText(), h);
+
+        if (pixelCoordRadio.isSelected() && sourceProducts == null && pixelFieldsEmpty) {
+            // no product and nothing entered: keep the region as loaded instead of writing a 1x1 region
+            return;
+        }
 
         paramMap.remove("geoRegion");
         paramMap.remove("region");
         paramMap.remove(POLYGON_REGION_PARAMETER);
+        if (!vectorFileRadio.isSelected()) {
+            // SubsetOp gives the vector file precedence over any other region
+            paramMap.remove(VECTOR_FILE_PARAMETER);
+        }
         getGeoRegion();
         getPolygonRegion();
         if (geoCoordRadio.isSelected() && geoRegion != null) {
@@ -333,6 +381,8 @@ public class SubsetUI extends BaseOperatorUI {
     {
         paramMap.remove("geoRegion");
         paramMap.remove("region");
+        paramMap.remove(POLYGON_REGION_PARAMETER);
+        paramMap.remove(VECTOR_FILE_PARAMETER);
         getGeoRegion();
         if (geoCoordRadio.isSelected() && geoRegion != null) {
             paramMap.put("geoRegion", geoRegion);
@@ -355,64 +405,25 @@ public class SubsetUI extends BaseOperatorUI {
     }
 
     public void updateROIx() {
-        int rasterRefWidth = getRasterReferenceWidth();
-        int w = rasterRefWidth;
-        int h = getRasterReferenceHeight();
-        int x = 0, y=0;
-        final String widthStr = width.getText();
-        if (widthStr != null && !widthStr.isEmpty())
-            w = Integer.parseInt(widthStr);
-        final String regionXStr = regionX.getText();
-        if (regionXStr != null && !regionXStr.isEmpty())
-            x = Integer.parseInt(regionXStr);
-        if (w < 1) {
-            w = 1;
-        }
-        if (x > w - 2) {
-            x = w - 2;
-        }
-        if(w+x>rasterRefWidth)
-            w=rasterRefWidth-x;
-        width.setText(String.valueOf(w));
-        regionX.setText(String.valueOf(x));
-        final String regionYStr = regionY.getText();
-        if (regionYStr != null && !regionYStr.isEmpty())
-            y = Integer.parseInt(regionYStr);
-        final String heightStr = height.getText();
-        if (heightStr != null && !heightStr.isEmpty())
-            h = Integer.parseInt(heightStr);
-        updateROIorGeoRegion(x,y,w,h);
+        invalidNumber = false;
+        final int rasterRefWidth = getRasterReferenceWidth();
+        final int[] xw = clampInterval(parseInt(regionX.getText(), 0), parseInt(width.getText(), rasterRefWidth), rasterRefWidth);
+        width.setText(String.valueOf(xw[1]));
+        regionX.setText(String.valueOf(xw[0]));
+        final int y = parseInt(regionY.getText(), 0);
+        final int h = parseInt(height.getText(), getRasterReferenceHeight());
+        updateROIorGeoRegion(xw[0], y, xw[1], h);
     }
 
     public void updateROIy() {
-        int rasterRefHeight = getRasterReferenceHeight();
-        int h = rasterRefHeight;
-        int w = getRasterReferenceWidth();
-        int y = 0, x = 0;
-        final String heightStr = height.getText();
-        if (heightStr != null && !heightStr.isEmpty())
-            h = Integer.parseInt(heightStr);
-        final String regionYStr = regionY.getText();
-        if (regionYStr != null && !regionYStr.isEmpty())
-            y = Integer.parseInt(regionYStr);
-        if (h < 1) {
-            h = 1;
-        }
-        if (y > h - 2) {
-            y = h - 2;
-        }
-        if(h+y>rasterRefHeight)
-            h=rasterRefHeight-y;
-
-        height.setText(String.valueOf(h));
-        regionY.setText(String.valueOf(y));
-        final String regionXStr = regionX.getText();
-        if (regionXStr != null && !regionXStr.isEmpty())
-            x = Integer.parseInt(regionXStr);
-        final String widthStr = width.getText();
-        if (widthStr != null && !widthStr.isEmpty())
-            w = Integer.parseInt(widthStr);
-        updateROIorGeoRegion(x,y,w,h);
+        invalidNumber = false;
+        final int rasterRefHeight = getRasterReferenceHeight();
+        final int[] yh = clampInterval(parseInt(regionY.getText(), 0), parseInt(height.getText(), rasterRefHeight), rasterRefHeight);
+        height.setText(String.valueOf(yh[1]));
+        regionY.setText(String.valueOf(yh[0]));
+        final int x = parseInt(regionX.getText(), 0);
+        final int w = parseInt(width.getText(), getRasterReferenceWidth());
+        updateROIorGeoRegion(x, yh[0], w, yh[1]);
     }
 
 
@@ -488,9 +499,7 @@ public class SubsetUI extends BaseOperatorUI {
         geoRegion = (Geometry) paramMap.get("geoRegion");
         if (geoRegion != null) {
 
-            final Coordinate coord[] = geoRegion.getCoordinates();
-            worldMapUI.setSelectionStart((float) coord[0].y, (float) coord[0].x);
-            worldMapUI.setSelectionEnd((float) coord[2].y, (float) coord[2].x);
+            setSelectionFromGeometry(geoRegion);
 
             getGeoRegion();
 
@@ -625,12 +634,34 @@ public class SubsetUI extends BaseOperatorUI {
         }
     }
 
+    /**
+     * Shows the bounding box of the geometry on the world map. A geometry that is not that box is kept as
+     * custom region (written unchanged).
+     */
+    private void setSelectionFromGeometry(final Geometry geometry) {
+        if (geometry == null || geometry.isEmpty()) {
+            return;
+        }
+        final Envelope env = geometry.getEnvelopeInternal();
+        worldMapUI.setSelectionStart((float) env.getMaxY(), (float) env.getMinX());
+        worldMapUI.setSelectionEnd((float) env.getMinY(), (float) env.getMaxX());
+        customGeoRegion = geometry.equalsTopo(new GeometryFactory().toGeometry(env)) ? null : geometry;
+    }
+
     private void getGeoRegion() {
         geoRegion = null;
-        geoText.setText("");
         if (geoCoordRadio.isSelected()) {
+            // WKT typed without pressing Update is taken as well
+            final String typed = geoText.getText().trim();
+            if (!typed.isEmpty() && !typed.equals(lastGeoText)) {
+                try {
+                    setSelectionFromGeometry(new WKTReader().read(typed));
+                } catch (Exception e) {
+                    SystemUtils.LOG.warning("Invalid geographic region WKT: " + e.getMessage());
+                }
+            }
             final GeoPos[] selectionBox = worldMapUI.getSelectionBox();
-            if (selectionBox != null) {
+            if (selectionBox != null && selectionBox.length >= 4) {
                 final Coordinate[] coords = new Coordinate[selectionBox.length + 1];
                 for (int i = 0; i < selectionBox.length; ++i) {
                     coords[i] = new Coordinate(selectionBox[i].getLon(), selectionBox[i].getLat());
@@ -638,23 +669,41 @@ public class SubsetUI extends BaseOperatorUI {
                 coords[selectionBox.length] = new Coordinate(selectionBox[0].getLon(), selectionBox[0].getLat());
 
                 final GeometryFactory geometryFactory = new GeometryFactory();
-                final LinearRing linearRing = geometryFactory.createLinearRing(coords);
+                final Geometry box;
+                if (coords[0].equals2D(coords[coords.length - 2])) {
+                    // the selection box is already closed
+                    box = geometryFactory.createPolygon(Arrays.copyOf(coords, coords.length - 1));
+                } else {
+                    box = geometryFactory.createPolygon(coords);
+                }
 
-                geoRegion = geometryFactory.createPolygon(linearRing, null);
-                geoText.setText(geoRegion.toText());
+                if (customGeoRegion != null && sameEnvelope(customGeoRegion, box)) {
+                    geoRegion = customGeoRegion;
+                } else {
+                    customGeoRegion = null;
+                    geoRegion = box;
+                }
             }
         }
+        lastGeoText = geoRegion != null ? geoRegion.toText() : "";
+        geoText.setText(lastGeoText);
+    }
+
+    private static boolean sameEnvelope(final Geometry a, final Geometry b) {
+        final Envelope ea = a.getEnvelopeInternal();
+        final Envelope eb = b.getEnvelopeInternal();
+        final double tol = 1e-4;
+        return Math.abs(ea.getMinX() - eb.getMinX()) < tol && Math.abs(ea.getMaxX() - eb.getMaxX()) < tol &&
+                Math.abs(ea.getMinY() - eb.getMinY()) < tol && Math.abs(ea.getMaxY() - eb.getMaxY()) < tol;
     }
 
     private void updateGeoRegion() {
         try {
             geoRegion = new WKTReader().read(geoText.getText());
-
-            final Coordinate coord[] = geoRegion.getCoordinates();
-            worldMapUI.setSelectionStart((float) coord[0].y, (float) coord[0].x);
-            worldMapUI.setSelectionEnd((float) coord[2].y, (float) coord[2].x);
+            setSelectionFromGeometry(geoRegion);
+            lastGeoText = geoText.getText().trim();
             worldMapUI.getWorlMapPane().revalidate();
-            worldMapUI.getWorlMapPane().getLayerCanvas().updateUI();
+            worldMapUI.getWorlMapPane().getLayerCanvas().repaint();
         } catch (Exception e) {
             SnapApp.getDefault().handleError("UpdateGeoRegion error reading wkt", e);
         }

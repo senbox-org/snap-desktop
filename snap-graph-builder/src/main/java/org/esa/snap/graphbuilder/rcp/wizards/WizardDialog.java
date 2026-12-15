@@ -138,7 +138,8 @@ public class WizardDialog extends JDialog implements ActionListener {
 
         super(owner, title, modal);
         init(title, helpID, firstPanel);
-        setLocation(owner.getSize());
+        setMinimumSize(new Dimension(500, 500));
+        setLocationRelativeTo(owner);
     }
 
     /**
@@ -155,7 +156,8 @@ public class WizardDialog extends JDialog implements ActionListener {
 
         super(owner, title, modal);
         init(title, helpID, firstPanel);
-        setLocation(owner.getSize());
+        setMinimumSize(new Dimension(500, 500));
+        setLocationRelativeTo(owner);
     }
 
     private void init(final String title, final String helpID, final WizardPanel firstPanel) {
@@ -171,14 +173,38 @@ public class WizardDialog extends JDialog implements ActionListener {
         setHelpID(helpID);
 
         super.setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+        enableButtons();
     }
 
-    private void setLocation(final Dimension ownerDim) {
-        final int size = 500;
-        final int half = size / 2;
-        this.setLocation((int) (ownerDim.getWidth() / 2) - half, (int) (ownerDim.getHeight() / 2) - half);
-        this.setMinimumSize(new Dimension(size, size));
+    private boolean processing = false;
+
+    /**
+     * While processing, Previous and Finish are disabled.
+     */
+    public void setProcessing(final boolean processing) {
+        this.processing = processing;
+        updateState();
     }
+
+    /**
+     * Disposes all panels (cancelling their processing and releasing their resources) and the dialog.
+     */
+    @Override
+    public void dispose() {
+        if (panels != null) {
+            for (WizardPanel p : panels) {
+                if (p != null) {
+                    try {
+                        p.dispose();
+                    } catch (Exception e) {
+                        org.esa.snap.core.util.SystemUtils.LOG.warning("Unable to dispose wizard panel: " + e.getMessage());
+                    }
+                }
+            }
+        }
+        super.dispose();
+    }
+
 
     public void setIcon(final ImageIcon ico) {
         if (ico == null) return;
@@ -329,7 +355,8 @@ public class WizardDialog extends JDialog implements ActionListener {
         if (!this.currentPanel.validateInput()) {
             return;
         }
-        WizardPanel nextPanel = getWizardPanel(this.step + 1);
+        final WizardPanel cachedPanel = getWizardPanel(this.step + 1);
+        WizardPanel nextPanel = cachedPanel;
         if (nextPanel != null) {
             if (!this.currentPanel.canRedisplayNextPanel()) {
                 nextPanel = this.currentPanel.getNextPanel();
@@ -337,9 +364,17 @@ public class WizardDialog extends JDialog implements ActionListener {
         } else {
             nextPanel = this.currentPanel.getNextPanel();
         }
+        if (nextPanel == null) {
+            // the current panel is the last one
+            enableButtons();
+            return;
+        }
 
         this.step = this.step + 1;
         if (this.step < this.panels.size()) {
+            if (cachedPanel != null && cachedPanel != nextPanel) {
+                cachedPanel.dispose();
+            }
             this.panels.set(this.step, nextPanel);
         } else {
             this.panels.add(nextPanel);
@@ -361,6 +396,7 @@ public class WizardDialog extends JDialog implements ActionListener {
      * Finishes the wizard.
      */
     public void finish() {
+        // a second press while processing is ignored by the graph/batch dialog the panel runs
         this.currentPanel.finish();
     }
 
@@ -369,9 +405,12 @@ public class WizardDialog extends JDialog implements ActionListener {
      * panels to return the status...
      */
     private void enableButtons() {
-        this.previousButton.setEnabled(this.step > 0);
-        this.nextButton.setEnabled(canDoNextPanel());
-        this.finishButton.setEnabled(canFinish());
+        if (this.previousButton == null) {
+            return;
+        }
+        this.previousButton.setEnabled(this.step > 0 && !processing);
+        this.nextButton.setEnabled(canDoNextPanel() && !processing);
+        this.finishButton.setEnabled(canFinish() && !processing);
         this.helpButton.setEnabled(helpId != null);
     }
 

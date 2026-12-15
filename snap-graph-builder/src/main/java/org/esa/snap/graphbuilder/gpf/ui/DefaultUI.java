@@ -15,6 +15,8 @@
  */
 package org.esa.snap.graphbuilder.gpf.ui;
 
+import org.esa.snap.core.util.SystemUtils;
+import java.util.Arrays;
 import com.bc.ceres.binding.Property;
 import com.bc.ceres.binding.PropertyDescriptor;
 import com.bc.ceres.binding.ValidationException;
@@ -37,6 +39,7 @@ public class DefaultUI extends BaseOperatorUI {
                                   final Map<String, Object> parameterMap, final AppContext appContext) {
 
         initializeOperatorUI(operatorName, parameterMap);
+        applyDefaultsForMissingParameters();
         final BindingContext context = new BindingContext(propertySet);
 
         initParameters();
@@ -79,11 +82,12 @@ public class DefaultUI extends BaseOperatorUI {
                         if (descriptor.getType().isArray()) {
                             if (p.getValue() == null)
                                 p.setValue(bandNames);//new String[] {bandNames[0]});
-                        } else {
+                        } else if (p.getValue() == null || !Arrays.asList(bandNames).contains(String.valueOf(p.getValue()))) {
+                            // keep the user's band; only choose the first band if none or an unknown one is set
                             p.setValue(bandNames[0]);
                         }
                     } catch (ValidationException e) {
-                        System.out.println(e.toString());
+                        SystemUtils.LOG.warning("Unable to set source bands of " + operatorName + ": " + e.getMessage());
                     }
                 }
             }
