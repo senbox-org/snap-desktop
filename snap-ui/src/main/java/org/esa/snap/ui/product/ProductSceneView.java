@@ -1140,9 +1140,9 @@ public class ProductSceneView extends BasicView
                   height,
                   expression);
             if (products == null || products.length == 0) {
-                deriveRasterPropertiesFromExpression(expression, product);
+                deriveRasterPropertiesFromExpression(expression, new Product[]{product}, 0);
             } else {
-                deriveRasterPropertiesFromExpression(expression, products);
+                deriveRasterPropertiesFromExpression(expression, products, Arrays.asList(products).indexOf(product));
             }
             setOwner(product);
             setModified(false);
@@ -1184,12 +1184,12 @@ public class ProductSceneView extends BasicView
             this(product, product.getSceneRasterWidth(), product.getSceneRasterHeight(), name, expression, null);
         }
 
-        private void deriveRasterPropertiesFromExpression(String expression, Product... products) {
+        private void deriveRasterPropertiesFromExpression(String expression, Product[] products, int contextProductIndex) {
             if (products != null) {
                 try {
-                    String validMaskExpression = BandArithmetic.getValidMaskExpression(getExpression(), products, 0, null);
+                    String validMaskExpression = BandArithmetic.getValidMaskExpression(getExpression(), products, contextProductIndex, null);
                     setValidPixelExpression(validMaskExpression);
-                    final RasterDataNode[] refRasters = BandArithmetic.getRefRasters(expression, products);
+                    final RasterDataNode[] refRasters = BandArithmetic.getRefRasters(expression, products, contextProductIndex);
                     if (refRasters.length > 0) {
                         setGeoCoding(refRasters[0].getGeoCoding());
                         setImageToModelTransform(refRasters[0].getImageToModelTransform());
