@@ -1344,7 +1344,7 @@ public class ProductSceneView extends BasicView
                 noDataOnly = true;
                 // determine noData components of the validPixelExpressionRGB to add to the valid pixel expression
                 setValidPixelExpression("");
-                deriveRasterPropertiesFromExpression(validPixelExpressionRGB, noDataOnly, product);
+                deriveRasterPropertiesFromExpression(validPixelExpressionRGB, noDataOnly, new Product[]{product}, 0);
                 String validPixelExpressionRGBNoData = getValidPixelExpression();
                 setValidPixelExpression("");
                 if (validPixelExpressionRGBNoData != null && validPixelExpressionRGBNoData.length() > 0) {
@@ -1354,9 +1354,9 @@ public class ProductSceneView extends BasicView
 
 
             if(products == null || products.length == 0) {
-                deriveRasterPropertiesFromExpression(expression, noDataOnly, product);
+                deriveRasterPropertiesFromExpression(expression, noDataOnly, new Product[]{product}, 0);
             } else {
-                deriveRasterPropertiesFromExpression(expression, noDataOnly, products);
+                deriveRasterPropertiesFromExpression(expression, noDataOnly, products, Arrays.asList(products).indexOf(product));
             }
             String productsValidPixelExpression = getValidPixelExpression();
 
@@ -1412,18 +1412,18 @@ public class ProductSceneView extends BasicView
             this(product, product.getSceneRasterWidth(), product.getSceneRasterHeight(), name, expression, null, null);
         }
 
-        private void deriveRasterPropertiesFromExpression(String expression, boolean noDataOnly, Product... products) {
+        private void deriveRasterPropertiesFromExpression(String expression, boolean noDataOnly, Product[] products, int contextProductIndex) {
             if (products != null) {
                 try {
                     String validMaskExpression;
 
                     if (noDataOnly) {
-                        validMaskExpression = BandArithmetic.getValidMaskExpressionNoDataOnly(expression, products, 0, null);
+                        validMaskExpression = BandArithmetic.getValidMaskExpressionNoDataOnly(expression, products, contextProductIndex, null);
                     } else {
-                        validMaskExpression = BandArithmetic.getValidMaskExpression(getExpression(), products, 0, null);
+                        validMaskExpression = BandArithmetic.getValidMaskExpression(getExpression(), products, contextProductIndex, null);
                     }
                     setValidPixelExpression(validMaskExpression);
-                    final RasterDataNode[] refRasters = BandArithmetic.getRefRasters(expression, products);
+                    final RasterDataNode[] refRasters = BandArithmetic.getRefRasters(expression, products, contextProductIndex);
                     if (refRasters.length > 0) {
                         setGeoCoding(refRasters[0].getGeoCoding());
                         setImageToModelTransform(refRasters[0].getImageToModelTransform());

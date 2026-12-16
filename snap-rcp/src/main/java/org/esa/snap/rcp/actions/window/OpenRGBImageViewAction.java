@@ -313,7 +313,7 @@ public class OpenRGBImageViewAction extends AbstractAction implements HelpCtx.Pr
         Arrays.stream(rgbaExpressions).forEach(e -> {
             try {
                 referencedProducts.addAll(
-                        Arrays.stream(BandArithmetic.getRefRasters(e, products))
+                        Arrays.stream(BandArithmetic.getRefRasters(e, products, elementIndex))
                                 .map(ProductNode::getProduct)
                                 .collect(Collectors.toList())
                 );
