@@ -211,10 +211,16 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
         progressPanel.setVisible(false);
     }
 
+    private final EditLock tabsLock = new EditLock();
+
     private void setEditingEnabled(final boolean enabled) {
         getButton(ID_APPLY).setEnabled(enabled);
-        for (int i = 0; i < tabbedPane.getTabCount(); i++) {
-            BatchGraphDialog.setEnabledRecursive(tabbedPane.getComponentAt(i), enabled);
+        if (enabled) {
+            tabsLock.unlock();      // restores the UIs' own enabled states
+        } else {
+            for (int i = 0; i < tabbedPane.getTabCount(); i++) {
+                tabsLock.lock(tabbedPane.getComponentAt(i));
+            }
         }
     }
 

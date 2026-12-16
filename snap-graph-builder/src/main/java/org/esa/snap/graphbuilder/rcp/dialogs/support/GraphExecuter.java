@@ -261,6 +261,18 @@ public class GraphExecuter extends Observable {
         xml.setValue(value);
     }
 
+    /**
+     * Sets a parameter that the node's operator UI must not overwrite (e.g. the target computed for each product of
+     * a batch).
+     */
+    public void setFixedOperatorParam(final String id, final String paramName, final String value) {
+        setOperatorParam(id, paramName, value);
+        final GraphNode n = graphNodeList.findGraphNode(id);
+        if (n != null) {
+            n.fixParameter(paramName);
+        }
+    }
+
     public String getOperatorParam(final String id, final String paramName) {
         final Node node = getExistingNode(id);
         DomElement xml = node.getConfiguration().getChild(paramName);
@@ -316,10 +328,10 @@ public class GraphExecuter extends Observable {
                 graphNodeList.registerGraphNodeUpdaters(graphContext);
                 graphContext.init(null);
             } catch (GraphException e) {
-                disposeFailedContext();
+                disposeFailedContext(e);
                 throw e;
             } catch (Exception | StackOverflowError | LinkageError e) {
-                disposeFailedContext();
+                disposeFailedContext(e);
                 SystemUtils.LOG.log(Level.WARNING, "Unable to initialise graph", e);
                 throw new GraphException(messageOf(e), e);
             } finally {
@@ -345,17 +357,28 @@ public class GraphExecuter extends Observable {
     /**
      * Disposes a partially initialised context; the operator UIs must not keep its (now disposed) products.
      */
-    private void disposeFailedContext() {
+    private void disposeFailedContext(final Throwable original) {
         contextValid = false;
-        disposeGraphContext();
-        for (GraphNode n : graphNodeList.getGraphNodes()) {
-            if (n.getOperatorUI() != null) {
-                try {
-                    n.getOperatorUI().setSourceProducts(null);
-                } catch (Exception e) {
-                    SystemUtils.LOG.log(Level.FINE, "Unable to reset the source products of " + n.getID(), e);
+        try {
+            disposeGraphContext();
+        } catch (Throwable t) {
+            original.addSuppressed(t);
+        }
+        try {
+            // operator UIs are Swing components: on the EDT
+            UiThread.run(() -> {
+                for (GraphNode n : graphNodeList.getGraphNodes()) {
+                    if (n.getOperatorUI() != null) {
+                        try {
+                            n.getOperatorUI().setSourceProducts(null);
+                        } catch (Throwable e) {
+                            SystemUtils.LOG.log(Level.FINE, "Unable to reset the source products of " + n.getID(), e);
+                        }
+                    }
                 }
-            }
+            });
+        } catch (Throwable t) {
+            original.addSuppressed(t);
         }
     }
 

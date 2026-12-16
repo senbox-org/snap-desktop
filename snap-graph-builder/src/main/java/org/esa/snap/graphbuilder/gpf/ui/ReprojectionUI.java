@@ -370,27 +370,41 @@ public class ReprojectionUI extends BaseOperatorUI {
      * Decodes the CRS kept from the graph (EPSG/AUTO code or WKT) for the output geometry; AUTO codes are centred
      * on the product. Null if it cannot be decoded.
      */
-    private CoordinateReferenceSystem decodePreservedCrs(final Product product) {
+    private CoordinateReferenceSystem decodePreservedCrs(final Product product) throws FactoryException {
+        if (preservedWktFile != null) {
+            try {
+                final String wkt = new String(java.nio.file.Files.readAllBytes(new java.io.File(preservedWktFile.toString()).toPath()),
+                                              java.nio.charset.StandardCharsets.UTF_8);
+                return CRS.parseWKT(wkt);
+            } catch (java.io.IOException e) {
+                throw new FactoryException("Unable to read the WKT file " + preservedWktFile + ": " + e.getMessage(), e);
+            }
+        }
         if (preservedCrs == null) {
             return null;
         }
-        try {
-            if (isWkt(preservedCrs)) {
-                return CRS.parseWKT(preservedCrs);
-            }
-            String code = preservedCrs.trim();
-            if (code.toUpperCase().startsWith("AUTO") && code.indexOf(',') < 0 && product != null) {
-                final org.esa.snap.core.datamodel.GeoPos center = ProductUtils.getCenterGeoPos(product);
-                code = code + "," + center.getLon() + "," + center.getLat();
-            }
-            if (!code.contains(":")) {
-                code = "EPSG:" + code;
-            }
-            return CRS.decode(code, true);
-        } catch (Exception e) {
-            SystemUtils.LOG.fine("ReprojectionUI: unable to decode " + preservedCrs + ": " + e.getMessage());
-            return null;
+        return decodeCrsCode(preservedCrs, product);
+    }
+
+    /**
+     * Decodes a crs parameter the way ReprojectionOp does: WKT, "AUTO:nnnnn" (centred on the product), an EPSG
+     * number, or any other authority code.
+     */
+    static CoordinateReferenceSystem decodeCrsCode(final String crsCode, final Product product) throws FactoryException {
+        if (isWkt(crsCode)) {
+            return CRS.parseWKT(crsCode);
         }
+        String code = crsCode;
+        if (code.matches("AUTO:[0-9]*")) {
+            if (product == null) {
+                throw new FactoryException("AUTO codes need a source product");
+            }
+            final org.esa.snap.core.datamodel.GeoPos center = ProductUtils.getCenterGeoPos(product);
+            code = code + "," + center.getLon() + "," + center.getLat();
+        } else if (code.matches("[0-9]*")) {
+            code = "EPSG:" + code;
+        }
+        return CRS.decode(code, true);
     }
 
     private void updateCRS() {
@@ -398,8 +412,11 @@ public class ReprojectionUI extends BaseOperatorUI {
         try {
             if (sourceProduct != null) {
                 // the output geometry is computed in the CRS that is written: the one kept from the graph if any
-                final CoordinateReferenceSystem preserved = decodePreservedCrs(sourceProduct);
-                crs = preserved != null ? preserved : crsSelectionPanel.getCrs(ProductUtils.getCenterGeoPos(sourceProduct));
+                if (preservedCrs != null || preservedWktFile != null) {
+                    crs = decodePreservedCrs(sourceProduct);    // a failure is shown below, no form CRS is used
+                } else {
+                    crs = crsSelectionPanel.getCrs(ProductUtils.getCenterGeoPos(sourceProduct));
+                }
                 infoForm.setCenterPos(ProductUtils.getCenterGeoPos(sourceProduct));
                 if (outputGeometryModel != null) {
                     outputGeometryModel.setSourceProduct(sourceProduct);
@@ -414,7 +431,9 @@ public class ReprojectionUI extends BaseOperatorUI {
                 crs = null;
             }
         } catch (FactoryException e) {
-            infoForm.setCrsErrorText(e.getMessage());
+            final String kept = preservedWktFile != null ? String.valueOf(preservedWktFile) : preservedCrs;
+            infoForm.setCrsErrorText(kept != null ?
+                    "The CRS of the graph (" + kept + ") is kept but cannot be shown: " + e.getMessage() : e.getMessage());
             crs = null;
         }
         if (outputGeometryModel != null) {

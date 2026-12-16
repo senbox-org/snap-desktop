@@ -366,6 +366,13 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
     }
 
     /**
+     * Stops background work of the table (detail reads); call when the panel is closed.
+     */
+    public void releaseResources() {
+        productSetTable.getModel().dispose();
+    }
+
+    /**
      * Enables or disables all editing of the list (e.g. while it is being processed).
      */
     public void setEditable(final boolean editable) {

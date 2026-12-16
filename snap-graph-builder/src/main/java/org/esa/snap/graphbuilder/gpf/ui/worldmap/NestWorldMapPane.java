@@ -106,7 +106,8 @@ public class NestWorldMapPane extends JPanel {
 
             setNavControlVisible(true);
         } catch (Exception e) {
-            SnapApp.getDefault().handleError("Error in worldmap initialization", e);
+            // the rest of the operator UI stays usable without the world map; no modal dialog from a constructor
+            org.esa.snap.core.util.SystemUtils.LOG.log(java.util.logging.Level.SEVERE, "Error in worldmap initialization", e);
         }
 
     }

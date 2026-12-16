@@ -68,6 +68,12 @@ public class GraphNode {
     private final Map<String, String> canonicalNames = new HashMap<>();
     // parameters whose value from the graph could not be converted: written back unchanged
     private final Set<String> unconvertibleNames = new HashSet<>();
+    // what the UI wrote for a kept parameter at the first update; a different value later is a user edit
+    private final Map<String, String> keptBaselines = new HashMap<>();
+    // kept parameters the user has edited: the UI wins from then on
+    private final Set<String> releasedNames = new HashSet<>();
+    // parameters set by code (e.g. the batch target of each product), kept whatever the UI writes
+    private final Set<String> fixedNames = new HashSet<>();
     // gpt template variable: the whole value is $name or ${name} (not e.g. Collocate's "${ORIGINAL_NAME}_M")
     private static final java.util.regex.Pattern TEMPLATE_VARIABLE =
             java.util.regex.Pattern.compile("\\$\\{?[A-Za-z_][A-Za-z0-9_.]*\\}?");
@@ -315,13 +321,28 @@ public class GraphNode {
 
             final DomElement oldConfig = node.getConfiguration();
             final DomElement[] oldChildren = oldConfig != null ? oldConfig.getChildren() : new DomElement[0];
-            // parameters kept as in the graph, compared by parameter name so that name and alias match
+            // parameters kept as in the graph (templates, values that could not be converted), compared by
+            // parameter name so that name and alias match; kept only until the user edits them in the UI
             final Set<String> keptNames = new HashSet<>(unconvertibleNames);
             for (DomElement oldChild : oldChildren) {
                 if (oldChild.getName() != null && isTemplateElement(oldChild)) {
                     keptNames.add(canonicalName(oldChild.getName()));
                 }
             }
+            keptNames.removeAll(releasedNames);
+            for (String kept : new ArrayList<>(keptNames)) {
+                final String uiValue = uiValueOf(uiConfig, kept);
+                final String baseline = keptBaselines.get(kept);
+                if (baseline == null) {
+                    keptBaselines.put(kept, uiValue);
+                } else if (!baseline.equals(uiValue)) {
+                    // the user changed the parameter: the UI value replaces the kept one
+                    releasedNames.add(kept);
+                    unconvertibleNames.remove(kept);
+                    keptNames.remove(kept);
+                }
+            }
+            keptNames.addAll(fixedNames);
 
             final XppDomElement config = new XppDomElement("parameters");
             for (DomElement child : uiConfig.getChildren()) {
@@ -342,6 +363,23 @@ public class GraphNode {
             }
             node.setConfiguration(config);
         }
+    }
+
+    private String uiValueOf(final DomElement uiConfig, final String canonical) {
+        for (DomElement child : uiConfig.getChildren()) {
+            if (child.getName() != null && canonical.equals(canonicalName(child.getName()))) {
+                return child.toXml();
+            }
+        }
+        return "";
+    }
+
+    /**
+     * Marks a parameter set by code (e.g. by the batch dialog for each product) so that the operator UI does not
+     * overwrite it.
+     */
+    void fixParameter(final String name) {
+        fixedNames.add(canonicalName(name));
     }
 
     static DomElement copyOf(final DomElement element) {

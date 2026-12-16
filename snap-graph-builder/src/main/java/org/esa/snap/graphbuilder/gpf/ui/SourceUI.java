@@ -138,6 +138,10 @@ public class SourceUI extends BaseOperatorUI {
             updateFormatNamesCombo(selectedProduct.getFileLocation());
             resetProductSubsetByPolygon(selectedProduct);
         }
+        final Object graphFormat = paramMap.get(FORMAT_PARAMETER);
+        if (graphFormat != null) {
+            selectFormat(graphFormat.toString());     // the graph's format, also if not offered for this file
+        }
         return new JScrollPane(panel);
     }
 
@@ -197,6 +201,10 @@ public class SourceUI extends BaseOperatorUI {
                     setSelectedAsInitialProduct(file);
                 } else {
                     missingFile = file;
+                }
+                if (missingFile != null && sourceProductSelector != null) {
+                    // show no product, so that choosing any product (also the one shown before) is a selection
+                    sourceProductSelector.setSelectedProduct(null);
                 }
             }
             final Object formatValue = paramMap.get(FORMAT_PARAMETER);
@@ -833,9 +841,22 @@ public class SourceUI extends BaseOperatorUI {
 
         public void selectionChanged(SelectionChangeEvent event) {
             final Object selected = event.getSelection().getSelectedValue();
-            if (!initializing && selected instanceof Product) {
-                // the user chose a product: the missing input of the graph is replaced deliberately
+            if (!initializing && selected instanceof Product && missingFile != null) {
+                // the user chose the product for the missing input: the graph's options are applied to it
                 missingFile = null;
+                final Product product = (Product) selected;
+                if (product.getFileLocation() != null) {
+                    updateFormatNamesCombo(product.getFileLocation());
+                }
+                initializing = true;
+                try {
+                    restoreAdvancedOptions();
+                } finally {
+                    initializing = false;
+                }
+                advancedOptionsBtn.setEnabled(true);
+                updateParameters();
+                return;
             }
             if (selected instanceof Product) {
                 Product product = (Product) selected;

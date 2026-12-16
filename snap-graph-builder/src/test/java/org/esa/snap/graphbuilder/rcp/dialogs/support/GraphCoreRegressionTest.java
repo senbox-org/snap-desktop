@@ -61,6 +61,7 @@ public class GraphCoreRegressionTest {
         private final Map<String, String> values = new HashMap<>();
         private boolean fail = false;
         private Boolean convertedOnEdt = null;
+        private Boolean sourceProductsResetOnEdt = null;
         private final Map<String, Object> params = new HashMap<>();
 
         public String getOperatorName() { return "stub"; }
@@ -68,7 +69,11 @@ public class GraphCoreRegressionTest {
         public void initParameters() { }
         public UIValidation validateParameters() { return new UIValidation(UIValidation.State.OK, ""); }
         public void updateParameters() { }
-        public void setSourceProducts(Product[] products) { }
+        public void setSourceProducts(Product[] products) {
+            if (products == null) {
+                sourceProductsResetOnEdt = javax.swing.SwingUtilities.isEventDispatchThread();
+            }
+        }
         public boolean hasSourceProducts() { return false; }
         public void convertToDOM(XppDomElement parentElement) throws GraphException {
             convertedOnEdt = javax.swing.SwingUtilities.isEventDispatchThread();
@@ -415,6 +420,80 @@ public class GraphCoreRegressionTest {
         final DomElement kept = n.getNode().getConfiguration().getChild("targetBands");
         assertNotNull(kept);
         assertEquals("not-a-number", kept.getChild("targetBand").getChild("noDataValue").getValue());
+
+        // round 3: an edit in the UI replaces the kept value
+        n.updateParameters();
+        assertNotNull(n.getNode().getConfiguration().getChild("targetBands").getChild("targetBand"));
+        ui.values.put("targetBands", "edited");
+        n.updateParameters();
+        assertEquals("edited", n.getNode().getConfiguration().getChild("targetBands").getValue());
+    }
+
+    // round 3: a template is kept until the user edits the parameter, then the UI value is used
+    @Test
+    public void testTemplateReplacedByUserEdit() throws Exception {
+        final GraphNode n = new GraphNode(node("S", "Subset", "geoRegion", "$aoi"));
+        final StubUI ui = new StubUI();
+        ui.values.put("geoRegion", "POLYGON((0 0, 1 0, 1 1, 0 0))");
+        n.setOperatorUI(ui);
+        n.updateParameters();
+        n.updateParameters();
+        assertEquals("$aoi", n.getNode().getConfiguration().getChild("geoRegion").getValue());
+        ui.values.put("geoRegion", "POLYGON((0 0, 2 0, 2 2, 0 0))");
+        n.updateParameters();
+        assertEquals("POLYGON((0 0, 2 0, 2 2, 0 0))", n.getNode().getConfiguration().getChild("geoRegion").getValue());
+        n.updateParameters();
+        assertEquals("POLYGON((0 0, 2 0, 2 2, 0 0))", n.getNode().getConfiguration().getChild("geoRegion").getValue());
+    }
+
+    // round 3: a parameter fixed by code (batch target) is not overwritten by the UI
+    @Test
+    public void testFixedParameterNotOverwrittenByUi() throws Exception {
+        final GraphExecuter ex = new GraphExecuter();
+        final GraphNode w = ex.addOperator("Write");
+        final StubUI ui = new StubUI();
+        ui.values.put("file", "fromUI.dim");
+        w.setOperatorUI(ui);
+        ex.setFixedOperatorParam(w.getID(), "file", "computed.dim");
+        w.updateParameters();
+        assertEquals("computed.dim", w.getNode().getConfiguration().getChild("file").getValue());
+    }
+
+    // round 3: after a failed initialisation the operator UIs are reset on the EDT
+    @Test
+    public void testFailedInitResetsUisOnEdt() throws Exception {
+        final GraphExecuter ex = new GraphExecuter();
+        final GraphNode read = ex.addOperator("Read");
+        read.setOperatorUI(null);
+        ex.setOperatorParam(read.getID(), "file", new File(tmp.getRoot(), "missing.dim").getAbsolutePath());
+        final GraphNode bm = ex.addOperator("BandMaths");
+        bm.connectOperatorSource(read.getID());
+        final StubUI ui = new StubUI();
+        bm.setOperatorUI(ui);
+        assertFalse(javax.swing.SwingUtilities.isEventDispatchThread());
+        try {
+            ex.initGraph();
+            fail("GraphException expected");
+        } catch (GraphException expected) {
+            // ok
+        }
+        assertEquals(Boolean.TRUE, ui.sourceProductsResetOnEdt);
+    }
+
+    // round 3: an empty product set stays connected (its own error is reported)
+    @Test
+    public void testEmptyProductSetKeepsConsumerSource() {
+        final Graph graph = new Graph("g");
+        final GraphNodeList list = new GraphNodeList();
+        final Node ps = node("ProductSet-Reader", "ProductSet-Reader", "fileList", "");
+        final Node c = node("C", "BandMaths");
+        c.addSource(new NodeSource("sourceProduct", "ProductSet-Reader"));
+        for (Node n : new Node[]{ps, c}) {
+            graph.addNode(n);
+            list.add(new GraphNode(n));
+        }
+        new ProductSetUIHandler(graph, list);
+        assertEquals(Arrays.asList("ProductSet-Reader"), list.findGraphNode("C").getSources());
     }
 
     // round 2: substitution keeps position and the name of the replaced source

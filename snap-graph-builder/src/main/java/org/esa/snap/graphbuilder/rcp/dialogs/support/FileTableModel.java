@@ -67,4 +67,10 @@ public interface FileTableModel extends TableModel {
     default int getUnreadCount() {
         return getRowCount();
     }
+
+    /**
+     * Stops reading details (queued reads are skipped); call when the table is no longer shown.
+     */
+    default void dispose() {
+    }
 }

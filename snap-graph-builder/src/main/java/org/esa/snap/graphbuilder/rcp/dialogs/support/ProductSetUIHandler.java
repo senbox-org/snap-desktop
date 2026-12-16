@@ -57,9 +57,12 @@ public class ProductSetUIHandler {
             for (String filePath : psData.fileList) {
                 readerIds.add(createReader(insertedPrefix(sourceNode) + cnt++, filePath).getID());
             }
-            // the readers take the place (and source name) of the product set in each consumer
-            for (GraphNode consumer : graphNodeList.findConnectedNodes(sourceNode)) {
-                consumer.substituteOperatorSource(sourceNode.getID(), readerIds);
+            // the readers take the place (and source name) of the product set in each consumer; an empty product
+            // set stays connected so that its own error ("add a source product") is reported
+            if (!readerIds.isEmpty()) {
+                for (GraphNode consumer : graphNodeList.findConnectedNodes(sourceNode)) {
+                    consumer.substituteOperatorSource(sourceNode.getID(), readerIds);
+                }
             }
             if (!psData.fileList.isEmpty()) {
                 removeNode(sourceNode);

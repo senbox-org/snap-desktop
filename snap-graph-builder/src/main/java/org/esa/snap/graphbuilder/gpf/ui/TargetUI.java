@@ -143,6 +143,16 @@ public class TargetUI extends BaseOperatorUI {
         return OperatorUIUtils.toValidFileName(fileName);
     }
 
+    /**
+     * Sets the directory of the target (e.g. a folder chosen by a wizard); the name is kept.
+     */
+    public void setTargetDirectory(final File dir) {
+        if (targetProductSelector != null && dir != null) {
+            targetProductSelector.getModel().setProductDir(dir);
+            initialProductDir = dir;
+        }
+    }
+
     @Override
     public UIValidation validateParameters() {
         if (targetProductSelector == null) {

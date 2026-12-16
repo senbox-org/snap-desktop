@@ -134,7 +134,7 @@ public class BandMathsOpUI extends BaseOperatorUI {
     }
 
     private static final java.util.List<String> VALID_TYPES = java.util.Arrays.asList(
-            "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "float64");
+            "int8", "uint8", "int16", "uint16", "int32", "uint32", "float32", "float64");     // no 64-bit integer bands in SNAP images
 
     /**
      * @return the no-data value, null for an empty or invalid text (a decimal comma is accepted)

@@ -80,6 +80,10 @@ public class SubsetUI extends BaseOperatorUI {
     private Geometry customGeoRegion = null;
     private String lastGeoText = "";
     private boolean invalidNumber = false;
+    private boolean rebuildingReferenceCombo = false;
+    // size of the reference raster the pixel region refers to; a new reference band rescales the region
+    private int lastReferenceWidth = 0;
+    private int lastReferenceHeight = 0;
     // typed WKT that could not be parsed: kept in the field and reported, never replaced by the map selection
     private boolean invalidWkt = false;
     private Polygon polygonRegion = null;
@@ -161,7 +165,8 @@ public class SubsetUI extends BaseOperatorUI {
         referenceCombo.addActionListener(new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {
-                if (referenceCombo.isEnabled()) {
+                // not while initParameters refills the combo: only a selection by the user changes the region
+                if (referenceCombo.isEnabled() && !rebuildingReferenceCombo) {
                     updateParametersReferenceBand();
                 }
             }
@@ -193,13 +198,26 @@ public class SubsetUI extends BaseOperatorUI {
         }
 
         String _oldSelected = (String) referenceCombo.getSelectedItem();
-        referenceCombo.removeAllItems();
-        for (int i = 0 ; i < bandList.getModel().getSize() ; i++) {
-            String string = (String) bandList.getModel().getElementAt(i);
-            referenceCombo.addItem(string);
-            if (string.equals(_oldSelected)) {
-                referenceCombo.setSelectedItem(string);
+        if (_oldSelected == null && paramMap.get("referenceBand") != null) {
+            _oldSelected = paramMap.get("referenceBand").toString();
+        }
+        rebuildingReferenceCombo = true;
+        try {
+            referenceCombo.removeAllItems();
+            for (int i = 0 ; i < bandList.getModel().getSize() ; i++) {
+                String string = (String) bandList.getModel().getElementAt(i);
+                referenceCombo.addItem(string);
+                if (string.equals(_oldSelected)) {
+                    referenceCombo.setSelectedItem(string);
+                }
             }
+        } finally {
+            rebuildingReferenceCombo = false;
+        }
+        final int[] refSize = currentReferenceSize();
+        if (refSize != null) {
+            lastReferenceWidth = refSize[0];
+            lastReferenceHeight = refSize[1];
         }
 
         final Rectangle region = (Rectangle)paramMap.get("region");
@@ -388,6 +406,13 @@ public class SubsetUI extends BaseOperatorUI {
             // no product and nothing entered: keep the region as loaded instead of writing a 1x1 region
             return;
         }
+        if (geoCoordRadio.isSelected()) {
+            getGeoRegion();
+            if (invalidWkt) {
+                // keep the region of the graph; validateParameters reports the invalid text
+                return;
+            }
+        }
 
         paramMap.remove("geoRegion");
         paramMap.remove("region");
@@ -457,6 +482,22 @@ public class SubsetUI extends BaseOperatorUI {
     }
 
 
+    /**
+     * @return {width, height} of the selected reference band (or the scene), null if unknown
+     */
+    private int[] currentReferenceSize() {
+        if (sourceProducts == null || sourceProducts.length == 0) {
+            return null;
+        }
+        final Product product = sourceProducts[0];
+        if (!product.isMultiSize()) {
+            return new int[]{product.getSceneRasterWidth(), product.getSceneRasterHeight()};
+        }
+        final Object selected = referenceCombo.getSelectedItem();
+        final org.esa.snap.core.datamodel.Band band = selected != null ? product.getBand(selected.toString()) : null;
+        return band != null ? new int[]{band.getRasterWidth(), band.getRasterHeight()} : null;
+    }
+
     public void updateParametersReferenceBand() {
         paramMap.remove("referenceBand");
         if(sourceProducts != null ) {
@@ -468,16 +509,11 @@ public class SubsetUI extends BaseOperatorUI {
             }
         }
 
-        int x=0, y=0, w=1, h=1;
-        if(sourceProducts!=null && referenceCombo.getSelectedItem()!=null) {
-            if(sourceProducts[0].isMultiSize()) {
-                w = sourceProducts[0].getBand((String) referenceCombo.getSelectedItem()).getRasterWidth();
-                h = sourceProducts[0].getBand((String) referenceCombo.getSelectedItem()).getRasterHeight();
-            } else {
-                w = sourceProducts[0].getSceneRasterWidth();
-                h = sourceProducts[0].getSceneRasterHeight();
-            }
+        final int[] refSize = currentReferenceSize();
+        if (refSize == null) {
+            return;     // no product or the band is not in it: nothing to recompute
         }
+        int x=0, y=0, w=refSize[0], h=refSize[1];
         Integer subSamplingXVal = (Integer) paramMap.get("subSamplingX");
         Integer subSamplingYVal = (Integer) paramMap.get("subSamplingY");
         SpinnerModel subSamplingXmodel = new SpinnerNumberModel(1,1, w/MIN_SUBSET_SIZE+1,1);
@@ -496,8 +532,26 @@ public class SubsetUI extends BaseOperatorUI {
             paramMap.remove(POLYGON_REGION_PARAMETER);
             paramMap.remove(VECTOR_FILE_PARAMETER);
         }
-        final int[] xw = clampInterval(parseInt(regionX.getText(), x), parseInt(width.getText(), w), Math.max(1, w));
-        final int[] yh = clampInterval(parseInt(regionY.getText(), y), parseInt(height.getText(), h), Math.max(1, h));
+        // the region refers to the reference raster: a reference band of another size rescales it
+        final int rasterW = Math.max(1, w);
+        final int rasterH = Math.max(1, h);
+        double rx = parseInt(regionX.getText(), 0);
+        double ry = parseInt(regionY.getText(), 0);
+        double rw = parseInt(width.getText(), rasterW);
+        double rh = parseInt(height.getText(), rasterH);
+        if (lastReferenceWidth > 0 && lastReferenceHeight > 0 &&
+                (lastReferenceWidth != rasterW || lastReferenceHeight != rasterH)) {
+            final double sx = rasterW / (double) lastReferenceWidth;
+            final double sy = rasterH / (double) lastReferenceHeight;
+            rx *= sx;
+            rw *= sx;
+            ry *= sy;
+            rh *= sy;
+        }
+        lastReferenceWidth = rasterW;
+        lastReferenceHeight = rasterH;
+        final int[] xw = clampInterval((int) Math.floor(rx), (int) Math.max(1, Math.round(rw)), rasterW);
+        final int[] yh = clampInterval((int) Math.floor(ry), (int) Math.max(1, Math.round(rh)), rasterH);
         x = xw[0];
         w = xw[1];
         y = yh[0];

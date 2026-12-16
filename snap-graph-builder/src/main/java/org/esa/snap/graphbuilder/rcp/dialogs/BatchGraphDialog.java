@@ -27,6 +27,7 @@ import org.esa.snap.core.util.io.FileUtils;
 import org.esa.snap.engine_utilities.gpf.CommonReaders;
 import org.esa.snap.engine_utilities.gpf.ProcessTimeMonitor;
 import org.esa.snap.engine_utilities.util.ResourceUtils;
+import org.esa.snap.graphbuilder.gpf.ui.TargetUI;
 import org.esa.snap.graphbuilder.rcp.dialogs.support.*;
 import org.esa.snap.graphbuilder.rcp.progress.LabelBarProgressMonitor;
 import org.esa.snap.rcp.SnapApp;
@@ -289,20 +290,32 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
     }
 
     /**
-     * Sets the folder the products are written to (each named after its input). Without it, the Write tab names
-     * the target of each product.
+     * Sets the directory the products are written to. The Write tab still names each target (from its source
+     * product), so names and format stay as the graph defines them.
      */
     public void setTargetFolder(final File path) {
         explicitTargetFolder = path;
         productSetPanel.setTargetFolder(path);
+        applyExplicitTargetFolder();
+    }
+
+    private void applyExplicitTargetFolder() {
+        if (explicitTargetFolder == null || graphExecutorList.isEmpty()) {
+            return;
+        }
+        for (GraphNode n : graphExecutorList.get(0).getGraphNodes()) {
+            if (n.getOperatorUI() instanceof TargetUI) {
+                ((TargetUI) n.getOperatorUI()).setTargetDirectory(explicitTargetFolder);
+            }
+        }
     }
 
     /**
-     * @return the target folder of the I/O panel or the one set with {@link #setTargetFolder}, or null
+     * @return the target folder chosen in the I/O panel, or null (the batch I/O panel has none: the Write tab
+     * defines the targets)
      */
     protected File getTargetFolder() {
-        final File panelFolder = productSetPanel.getTargetFolder();
-        return panelFolder != null ? panelFolder : explicitTargetFolder;
+        return productSetPanel.getTargetFolder();
     }
 
     public void loadGraph() {
@@ -324,6 +337,7 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
 
             initGraphs();
             addGraphTabs("", true);
+            applyExplicitTargetFolder();
 
             setTitle(file.getName());
         } catch (Exception e) {
@@ -356,6 +370,7 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         if (!isProcessing) {
             disposeGraphContexts();
         }
+        productSetPanel.releaseResources();
 
         super.onClose();
     }
@@ -368,6 +383,7 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         if (!isProcessing) {
             disposeGraphContexts();
         }
+        productSetPanel.releaseResources();
     }
 
     private void disposeGraphContexts() {
@@ -430,13 +446,19 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
             progBarMonitor.setCanceled(true);
     }
 
+    private final EditLock operatorTabsLock = new EditLock();
+
     private void setEditingEnabled(final boolean enabled) {
         productSetPanel.setEditable(enabled);
         skipExistingCheckBox.setEnabled(enabled);
         getButton(ID_APPLY).setEnabled(enabled);
         getButton(ID_YES).setEnabled(enabled);
-        for (int i = 1; i < tabbedPane.getTabCount(); i++) {
-            setEnabledRecursive(tabbedPane.getComponentAt(i), enabled);
+        if (enabled) {
+            operatorTabsLock.unlock();      // restores the UIs' own enabled states
+        } else {
+            for (int i = 1; i < tabbedPane.getTabCount(); i++) {
+                operatorTabsLock.lock(tabbedPane.getComponentAt(i));
+            }
         }
         if (getJDialog().getJMenuBar() != null) {
             for (int i = 0; i < getJDialog().getJMenuBar().getMenuCount(); i++) {
@@ -444,18 +466,6 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
                 if (menu != null) {
                     menu.setEnabled(enabled);
                 }
-            }
-        }
-    }
-
-    /**
-     * Enables or disables a component and all its children (setEnabled alone does not reach the fields of a tab).
-     */
-    public static void setEnabledRecursive(final Component c, final boolean enabled) {
-        c.setEnabled(enabled);
-        if (c instanceof Container) {
-            for (Component child : ((Container) c).getComponents()) {
-                setEnabledRecursive(child, enabled);
             }
         }
     }
@@ -638,14 +648,16 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         }
 
         // a target computed for this input (target folder, or by a subclass) always replaces the graph's target
+        // a target computed for this input (target folder, or by a subclass) replaces the graph's target; it is
+        // fixed so that a Write tab (graph 0) does not overwrite it
         if (writePath != null || replaceWritersWithUniqueTargetProduct) {
             final GraphNode[] writeNodes = graphEx.getGraphNodeList().findAllGraphNodeByOperator("Write");
             for (GraphNode writeNode : writeNodes) {
                 if (format != null) {
-                    graphEx.setOperatorParam(writeNode.getID(), "formatName", format);
+                    graphEx.setFixedOperatorParam(writeNode.getID(), "formatName", format);
                 }
                 if (writePath != null) {
-                    graphEx.setOperatorParam(writeNode.getID(), "file", writePath.getAbsolutePath());
+                    graphEx.setFixedOperatorParam(writeNode.getID(), "file", writePath.getAbsolutePath());
                 }
             }
         }
@@ -746,10 +758,15 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
                         }
 
                         final File[] targets = graphEx.getPotentialOutputFiles();
-                        final String collision = findCollision(targets, usedTargets, nameOf(graphIndex));
+                        String collision = findInputCollision(targets, fileList);
+                        if (collision == null) {
+                            collision = findCollision(targets, usedTargets, nameOf(graphIndex));
+                        }
                         if (collision != null) {
                             errMsgs.add(nameOf(graphIndex) + " -> " + collision);
+                            pm.worked(1);
                         } else if (shouldSkip(graphEx)) {
+                            pm.worked(1);
                             availableTargets.addAll(graphEx.getProductsToOpenInDAT());
                             publish("Skipping " + statusText);
                             notifyLater(statusText);
@@ -771,6 +788,7 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
                     } catch (Exception | OutOfMemoryError | StackOverflowError | LinkageError e) {
                         SystemUtils.LOG.log(Level.SEVERE, "Batch processing of " + nameOf(graphIndex) + " failed", e);
                         errMsgs.add(nameOf(graphIndex) + " -> " + GraphExecuter.messageOf(e));
+                        pm.worked(1);
                     } finally {
                         try {
                             graphEx.disposeGraphContext();
@@ -909,6 +927,24 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
      */
     protected String getInputName(final int graphIndex, final File[] fileList) {
         return graphIndex < fileList.length ? fileList[graphIndex].getName() : ("graph " + (graphIndex + 1));
+    }
+
+    /**
+     * A target must never be one of the inputs (e.g. an input stored in the target folder).
+     *
+     * @return an error message, or null
+     */
+    static String findInputCollision(final File[] targets, final File[] inputs) {
+        final java.util.Set<String> inputPaths = new java.util.HashSet<>();
+        for (File input : inputs) {
+            inputPaths.add(input.getAbsolutePath().toLowerCase());
+        }
+        for (File target : targets) {
+            if (inputPaths.contains(target.getAbsolutePath().toLowerCase())) {
+                return "target " + target.getPath() + " is an input product";
+            }
+        }
+        return null;
     }
 
     /**

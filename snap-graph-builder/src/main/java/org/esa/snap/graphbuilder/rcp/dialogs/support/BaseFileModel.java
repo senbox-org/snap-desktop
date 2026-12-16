@@ -265,6 +265,18 @@ public abstract class BaseFileModel extends AbstractTableModel implements FileTa
         return cnt;
     }
 
+    /**
+     * Queued detail reads of all rows are skipped (the table is closed). The rows are kept.
+     */
+    @Override
+    public void dispose() {
+        runOnEDT(() -> {
+            for (TableData data : dataList) {
+                data.removed = true;
+            }
+        });
+    }
+
     public void clear() {
         runOnEDT(() -> {
             fileList.clear();

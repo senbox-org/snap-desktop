@@ -840,7 +840,9 @@ public class ResamplingUI extends BaseOperatorUI {
 
         private void reactToSourceProductChange(Product product) {
             Object selected = referenceBandNameBox.getSelectedItem();
-            if (selected == null && referenceBandParam != null) {
+            if (missingReferenceBand != null) {
+                selected = missingReferenceBand;    // still requested by the graph: try it on the new product
+            } else if (selected == null && referenceBandParam != null) {
                 selected = referenceBandParam;
             }
             referenceBandNameBox.removeAllItems();

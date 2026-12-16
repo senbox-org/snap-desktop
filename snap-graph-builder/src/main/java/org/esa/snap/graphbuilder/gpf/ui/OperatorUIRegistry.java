@@ -68,7 +68,8 @@ public class OperatorUIRegistry {
             OperatorUIDescriptor operatorUIDescriptor = null;
             try {
                 operatorUIDescriptor = createOperatorUIDescriptor(file);
-            } catch (Exception e) {
+            } catch (Exception | LinkageError e) {
+                // one broken plugin must not take down every operator UI
                 SystemUtils.LOG.log(Level.SEVERE, String.format("Failed to create operatorUI from layer.xml path '%s'", file.getPath()), e);
             }
             if (operatorUIDescriptor != null) {
@@ -170,7 +171,7 @@ public class OperatorUIRegistry {
             if (module.isEnabled()) {
                 try {
                     return checkType(module.getClassLoader().loadClass(className), attributeName, expectedType);
-                } catch (ClassNotFoundException e) {
+                } catch (ClassNotFoundException | LinkageError e) {
                     // it's ok, continue
                 }
             }

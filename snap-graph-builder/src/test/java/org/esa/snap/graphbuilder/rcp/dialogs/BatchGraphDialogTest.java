@@ -51,18 +51,30 @@ public class BatchGraphDialogTest {
         assertFalse(parameterMap.containsKey("file"));
     }
 
-    // round 2: disabling a tab reaches its fields
+    // round 3: locking a tab and unlocking it keeps the UI's own disabled fields disabled
     @Test
-    public void testSetEnabledRecursive() {
+    public void testEditLockRestoresOwnStates() {
         final javax.swing.JPanel tab = new javax.swing.JPanel();
-        final javax.swing.JPanel inner = new javax.swing.JPanel();
-        final javax.swing.JTextField field = new javax.swing.JTextField();
-        inner.add(field);
-        tab.add(inner);
-        BatchGraphDialog.setEnabledRecursive(tab, false);
-        assertFalse(field.isEnabled());
-        BatchGraphDialog.setEnabledRecursive(tab, true);
-        assertTrue(field.isEnabled());
+        final javax.swing.JTextField enabledField = new javax.swing.JTextField();
+        final javax.swing.JTextField disabledField = new javax.swing.JTextField();
+        disabledField.setEnabled(false);
+        tab.add(enabledField);
+        tab.add(disabledField);
+        final EditLock lock = new EditLock();
+        lock.lock(tab);
+        assertFalse(enabledField.isEnabled());
+        assertFalse(disabledField.isEnabled());
+        lock.unlock();
+        assertTrue(enabledField.isEnabled());
+        assertFalse("the UI disabled it, it stays disabled", disabledField.isEnabled());
+    }
+
+    // round 3: an output must never be one of the inputs
+    @Test
+    public void testFindInputCollision() {
+        final File input = new File("data/in.dim");
+        assertNotNull(BatchGraphDialog.findInputCollision(new File[]{new File("DATA/IN.dim")}, new File[]{input}));
+        assertNull(BatchGraphDialog.findInputCollision(new File[]{new File("out/in.dim")}, new File[]{input}));
     }
 
     @Test

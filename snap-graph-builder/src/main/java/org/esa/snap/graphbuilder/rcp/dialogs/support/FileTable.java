@@ -171,27 +171,65 @@ public class FileTable extends JTable {
 
     /**
      * Adds the existing, valid product files, reads their details if the list is small and notifies listeners.
-     *
-     * @return the files added
+     * Checking the product format can be slow (reader plugins inspect the files), so it runs in the background;
+     * the files are added on the EDT when done.
      */
-    static File[] addValidFiles(final FileTableModel model, final List<File> candidates, final FileTable table) {
+    static void addValidFiles(final FileTableModel model, final List<File> candidates, final FileTable table) {
+        final List<File> copy = new ArrayList<>(candidates);
+        new SwingWorker<List<File>, Object>() {
+            @Override
+            protected List<File> doInBackground() {
+                return filterValidFiles(copy);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    addFiles(model, get(), table);
+                } catch (Exception e) {
+                    SystemUtils.LOG.log(Level.WARNING, "Unable to add the dropped files", e);
+                }
+            }
+        }.execute();
+    }
+
+    /**
+     * @return the existing files that are readable products, without duplicates (may be slow)
+     */
+    static List<File> filterValidFiles(final List<File> candidates) {
         final List<File> valid = new ArrayList<>();
-        final List<File> before = Arrays.asList(model.getFileList());
+        final java.util.Set<File> seen = new java.util.HashSet<>();
         for (File file : candidates) {
-            if (file != null && file.exists() && !before.contains(file) && !valid.contains(file) &&
-                    ProductFunctions.isValidProduct(file)) {
+            if (file != null && seen.add(file.getAbsoluteFile()) && file.exists() && ProductFunctions.isValidProduct(file)) {
                 valid.add(file);
             }
         }
-        model.addFiles(valid);
+        return valid;
+    }
+
+    /**
+     * Adds files on the EDT and announces those that were new.
+     */
+    static File[] addFiles(final FileTableModel model, final List<File> files, final FileTable table) {
+        final java.util.Set<File> before = new java.util.HashSet<>();
+        for (File f : model.getFileList()) {
+            before.add(f.getAbsoluteFile());
+        }
+        final List<File> added = new ArrayList<>();
+        for (File f : files) {
+            if (!before.contains(f.getAbsoluteFile())) {
+                added.add(f);
+            }
+        }
+        model.addFiles(added);
         if (model.getUnreadCount() <= AUTO_POPULATE_DETAILS_LIMIT) {
             model.refresh();
         }
-        final File[] added = valid.toArray(new File[0]);
+        final File[] result = added.toArray(new File[0]);
         if (table != null) {
-            table.fireFilesAdded(added);
+            table.fireFilesAdded(result);
         }
-        return added;
+        return result;
     }
 
     public static class ProductSetTransferHandler extends TransferHandler {
@@ -306,7 +344,11 @@ public class FileTable extends JTable {
                 return false;
             }
 
-            return addValidFiles(fileModel, candidates, table).length > 0;
+            if (candidates.isEmpty()) {
+                return false;
+            }
+            addValidFiles(fileModel, candidates, table);     // checked in the background
+            return true;
         }
 
         private static void addProductFile(final Product product, final List<File> candidates) {

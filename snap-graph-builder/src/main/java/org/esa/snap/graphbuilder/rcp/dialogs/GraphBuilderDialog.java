@@ -266,11 +266,21 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
 
             isProcessing = true;
             graphEx.setLocked(true);
-            setEditingEnabled(false);
-            progBarMonitor.reset();
-            notifyMSG(ProcessingListener.MSG.STARTED, "Processing started");
-            processThread = new ProcessThread(progBarMonitor);
-            processThread.execute();
+            try {
+                setEditingEnabled(false);
+                progBarMonitor.reset();
+                notifyMSG(ProcessingListener.MSG.STARTED, "Processing started");
+                processThread = new ProcessThread(progBarMonitor);
+                processThread.execute();
+            } catch (RuntimeException e) {
+                // the run did not start: no done() will unlock the dialog
+                isProcessing = false;
+                graphEx.setLocked(false);
+                processThread = null;
+                setEditingEnabled(true);
+                SystemUtils.LOG.log(Level.SEVERE, "Unable to start processing", e);
+                showErrorDialog("Unable to start processing: " + GraphExecuter.messageOf(e));
+            }
 
         } else {
             showErrorDialog(statusLabel.getText());
@@ -325,7 +335,13 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
         }
     }
 
+    private boolean released = false;
+
     private void releaseResources() {
+        if (released) {
+            return;     // e.g. a wizard closing the dialog from its DONE listener, then done() itself
+        }
+        released = true;
         try {
             graphEx.disposeGraphContext();
         } catch (Exception e) {
