@@ -300,3 +300,59 @@ calibration-ui, polarimetric-tools-ui) pass, except `TestCreateStackOpUIGeocoded
 - Minors not addressed: PromptDialog/CheckListDialog null defaults, TargetFolderSelector listener stacking,
   ActionFileSystem duplicate operator names, RasterToVectorUI band case matching, product opening on the EDT in
   `SourceUI.setSelectedAsInitialProduct`.
+
+## 8. Review round 2 (2026-12-16) and fixes
+
+Second adversarial pass (5 reviewers) on commit bc4e8969a. Two blockers and several majors were regressions of
+round 1; all blockers and majors below are fixed (snap-desktop branch `graph-builder-fixes`, microwave-toolbox
+branch `graph-builder-fixes`). Tests: 74 in the module (was 66).
+
+### 8a. Findings and fixes
+
+| ID | Finding | Fix |
+|---|---|---|
+| R2-1 B (regression) | `OperatorUIUtils.updateParamList` wrote an empty array once the list was populated; ~25 toolbox UIs populate lists without restoring the saved selection, so saved `sourceBands`/polarisations were wiped ("all bands") | Old semantics restored (empty selection never overwrites); new overload `updateParamList(..., emptySelectionClears)` used by SourceUI/SubsetUI, which restore the selection. `testUpdateParamList` |
+| R2-2 B (regression) | Batch writers only redirected when the panel has a target folder (never): VirtualStackCoregistration pairs all wrote the graph's `coregistered_stack.dim` | `setIO` redirects whenever a target path is computed; `BatchGraphDialog.setTargetFolder` stores the folder (wizards); VirtualStack uses the Write tab's directory |
+| R2-3 M (regression) | Any value starting with `$` was a template: Collocate's `${ORIGINAL_NAME}_M` patterns could not be edited | Templates are only whole-value gpt variables (`$name`, `${name}`), not operator placeholders. `testTemplateDetection` |
+| R2-4 M | Template under the field name + UI value under the alias → two elements; failed DomConverter values dropped on save | Names compared via the parameter (name/alias); unconvertible values kept. `testTemplateUnderFieldNameNotDuplicated`, `testUnconvertibleParameterKept` |
+| R2-5 M | Product-set/sub-graph expansion renamed the consumer's source (`sourceProduct.1`): single-input operators fail | `GraphNode.substituteOperatorSource` keeps position and name. `testSubstituteKeepsName` |
+| R2-6 M | Inlined sub-graph ids collide when two SubGraph nodes share a source | Ids prefixed with the SubGraph node id and made unique. `testSubGraphsSharingASource` |
+| R2-7 M | Fixed `ProductSetUIHandler.restore()` was dead code, its test tested it | Removed; the test now uses the production path (handler + `GraphSnapshot`) |
+| R2-8 M (regression) | Atomic save created owner-only files on POSIX, replaced symlinks, failed for long names | Permissions of the replaced file (or rw-r--r--) applied, symlinks resolved, short temp prefix. `testSaveReplacesAndKeepsPermissions` (permissions asserted on POSIX only) |
+| R2-9 M (regression) | Dispose on incomplete/failed init left operator UIs holding disposed products | Incomplete: context kept but not executable (`contextValid`); failed: UIs get `setSourceProducts(null)`. `testIncompleteGraphNotExecutableAndLock` |
+| R2-10 M | X button: dialog hidden although the user answered "No" (HIDE_ON_CLOSE) | `DO_NOTHING_ON_CLOSE`; `onClose` decides |
+| R2-11 M (regression) | Failed load restored no tabs (`getComponents()` includes scroll buttons) | Tabs captured with `getComponentAt/getTitleAt/getToolTipTextAt` |
+| R2-12 M | Old operator UIs not disposed on a successful load; close while processing never released | Old UIs disposed after a successful load; `done()` releases when the dialog was closed |
+| R2-13 m | Edits possible between Run and the start of execution | `GraphExecuter.setLocked` from Run to `done()`; `isExecuting` covers it. `testIncompleteGraphNotExecutableAndLock` |
+| R2-14 M | Batch: tabs only disabled at top level; shared UIs updated off the EDT; Graphs menu enabled; reload races the worker | Recursive disable + menus; per-product `initGraph` on the EDT (`invokeAndWait`; execution stays in the worker); `loadGraph` refused while processing. `testSetEnabledRecursive` |
+| R2-15 M | Batch DONE reported every existing output incl. partial/stale ones; cancel left partial outputs that "skip existing" treats as done | DONE reports outputs processed or skipped in this run; partial outputs of a cancelled product are listed in a warning |
+| R2-16 M | VirtualStack: messages named the wrong input; every secondary opened and never disposed on each validation | `BatchGraphDialog.getInputName` hook (overridden by VirtualStack); products disposed (microwave-toolbox) |
+| R2-17 M | MultiGraph: tabs editable and read off the EDT during a run; re-show while processing replaced the graphs | Recursive disable; `initGraph` on the EDT; `show()` does not re-create graphs while processing |
+| R2-18 M | Wizards: no panel cancelled its embedded processing on close; `setProcessing(true)` never called | `MSG.STARTED` / `BatchMSG.STARTED` set the wizard's processing state; closing a processing wizard asks; `cancelAndRelease()` on Graph Builder/Batch dialogs; the six microwave processing panels override `dispose()`; map panel worker cancelled |
+| R2-19 M | `ProductSetPanel.setEditable(false)` undone by any table event | `updateComponents` honours the lock |
+| R2-20 M | Queued detail reads not cancellable (shared pool kept reading after Clear/close) | Rows marked removed on remove/clear; queued reads skip them |
+| R2-21 M | SourceUI: missing input + another open product → options restored against that product and written back; geometry lost; geometry region drifted (inclusive/exclusive mismatch) and polygons reduced to boxes | Missing input: nothing restored, all parameters kept; loaded geometry written unchanged until the user edits the region; pixel↔geo conversion uses pixel centres both ways |
+| R2-22 M (regression) | SourceUI: Advanced options button disabled after load; stale format kept for another product | Button enabled after init; format reset to "Any Format" when it cannot read the new product |
+| R2-23 M | SubsetUI: invalid typed WKT silently replaced by the old box; zero/negative size = full scene; reference-band update threw on bad numbers | Invalid WKT kept and reported; size/offset validation; safe parsing, clamping and vector-file removal in the reference-band path; rectangle test with `isRectangle` |
+| R2-24 M | ReprojectionUI: form CRS released the preserved CRS without checking it is the same (custom datum fallback, name-only match); output geometry computed in the form CRS while the preserved one is written | Preserved CRS only released when `CRS.equalsIgnoreMetadata`; geometry computed in the decoded preserved CRS (AUTO centred on the product) |
+| R2-25 M | ResamplingUI: own `bandResamplings` re-captured on every init (cannot be removed); missing reference band replaced by the first band | Captured once from the graph, flagged on the checkbox; missing reference band kept and reported |
+
+Also fixed (minors): `executeGraph` is atomic (compareAndSet); `loadGraph`/`initGraph`/batch catch `LinkageError`;
+GraphPanel beeps instead of re-initialising when a reader refuses a source; TargetUI strips only the output
+format's extensions and remembers only a directory the user chose; BandMaths accepts int64/uint64 and writes the
+type trimmed; null values skipped by DomConverters; Batch disposes the Read UI it removes; Quantization commits the
+cell being edited; registry catches `LinkageError`; microwave `ProjectFile` reads graphs as UTF-8.
+
+### 8b. Remaining / not changed
+
+- **No UI-level tests** for the dialogs (process threads, close, tab restore), SourceUI/SubsetUI/ReprojectionUI/
+  ResamplingUI round trips, or wizards; these were verified by reading code only and need an in-app check.
+- Batch: each product's `initGraph` now runs on the EDT (opening its products freezes the UI briefly per product);
+  operator UIs are still shared by all graphs of a batch (by design of the batch dialog).
+- Partial outputs of a cancelled batch product are reported, not deleted.
+- Cancel on the Graph Builder disposes the context right after `GraphProcessor` returns; tiles still in flight
+  may log errors (engine: `GraphProcessor` returns on cancel without waiting).
+- Minors from round 2 not addressed: clipboard quoted paths/UNC `file:` URIs, drop validation on the EDT, own-drop
+  guard ineffective (`TransferableProxy`), `FileModel` stale columns on refresh, SingleOperatorDialog cancel
+  feedback, ResamplingUI reference-band combo empty when sources precede `CreateOpTab`, world-map boundary cache
+  not invalidated when a product's geo-coding changes.
