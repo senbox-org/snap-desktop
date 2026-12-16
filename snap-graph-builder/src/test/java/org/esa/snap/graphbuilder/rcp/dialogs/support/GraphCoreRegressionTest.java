@@ -60,6 +60,7 @@ public class GraphCoreRegressionTest {
     private static class StubUI implements OperatorUI {
         private final Map<String, String> values = new HashMap<>();
         private boolean fail = false;
+        private Boolean convertedOnEdt = null;
         private final Map<String, Object> params = new HashMap<>();
 
         public String getOperatorName() { return "stub"; }
@@ -70,6 +71,7 @@ public class GraphCoreRegressionTest {
         public void setSourceProducts(Product[] products) { }
         public boolean hasSourceProducts() { return false; }
         public void convertToDOM(XppDomElement parentElement) throws GraphException {
+            convertedOnEdt = javax.swing.SwingUtilities.isEventDispatchThread();
             if (fail) {
                 throw new GraphException("conversion failed");
             }
@@ -515,6 +517,27 @@ public class GraphCoreRegressionTest {
                     Files.getPosixFilePermissions(file.toPath())));
         }
         assertEquals(1, tmp.getRoot().listFiles().length);     // no temp file left
+    }
+
+    // operator UIs are only touched on the EDT, also when a worker initialises or writes the graph
+    @Test
+    public void testUiAccessedOnEdtFromWorker() throws Exception {
+        final GraphExecuter ex = new GraphExecuter();
+        final GraphNode n = ex.addOperator("BandMaths");
+        final StubUI ui = new StubUI();
+        n.setOperatorUI(ui);
+        assertFalse(javax.swing.SwingUtilities.isEventDispatchThread());
+        ex.getGraphAsString();
+        assertEquals(Boolean.TRUE, ui.convertedOnEdt);
+
+        // errors of the UI reach the worker
+        ui.fail = true;
+        try {
+            ex.getGraphAsString();
+            fail("GraphException expected");
+        } catch (GraphException expected) {
+            assertEquals("conversion failed", expected.getMessage());
+        }
     }
 
     // GE-5: the snapshot restores node order and sources exactly

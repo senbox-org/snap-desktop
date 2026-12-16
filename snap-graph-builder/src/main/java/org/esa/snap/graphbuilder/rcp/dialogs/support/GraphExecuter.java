@@ -284,7 +284,8 @@ public class GraphExecuter extends Observable {
         descXML.setValue(graphDescription);
         presentationXML.addChild(descXML);
 
-        graphNodeList.assignParameters(presentationXML);
+        // the operator UIs (Swing) are read on the EDT, also when the graph is initialised by a worker
+        UiThread.run(() -> graphNodeList.assignParameters(presentationXML));
         graph.setAppData("Presentation", presentationXML);
     }
 

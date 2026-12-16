@@ -740,8 +740,8 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
                     final String statusText = nOfm + nameOf(graphIndex);
 
                     try {
-                        // the operator UIs (shared by all graphs) are updated during initialisation: on the EDT
-                        if (!initGraphOnEDT(graphEx)) {
+                        // runs in this worker; only the operator UI updates (shared by all graphs) go to the EDT
+                        if (!graphEx.initGraph()) {
                             throw new GraphException("Graph is incomplete");
                         }
 
@@ -909,22 +909,6 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
      */
     protected String getInputName(final int graphIndex, final File[] fileList) {
         return graphIndex < fileList.length ? fileList[graphIndex].getName() : ("graph " + (graphIndex + 1));
-    }
-
-    private static boolean initGraphOnEDT(final GraphExecuter graphEx) throws Exception {
-        final boolean[] result = new boolean[1];
-        final Exception[] error = new Exception[1];
-        SwingUtilities.invokeAndWait(() -> {
-            try {
-                result[0] = graphEx.initGraph();
-            } catch (Exception e) {
-                error[0] = e;
-            }
-        });
-        if (error[0] != null) {
-            throw error[0];
-        }
-        return result[0];
     }
 
     /**

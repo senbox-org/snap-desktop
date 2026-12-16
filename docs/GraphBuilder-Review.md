@@ -324,10 +324,10 @@ branch `graph-builder-fixes`). Tests: 74 in the module (was 66).
 | R2-11 M (regression) | Failed load restored no tabs (`getComponents()` includes scroll buttons) | Tabs captured with `getComponentAt/getTitleAt/getToolTipTextAt` |
 | R2-12 M | Old operator UIs not disposed on a successful load; close while processing never released | Old UIs disposed after a successful load; `done()` releases when the dialog was closed |
 | R2-13 m | Edits possible between Run and the start of execution | `GraphExecuter.setLocked` from Run to `done()`; `isExecuting` covers it. `testIncompleteGraphNotExecutableAndLock` |
-| R2-14 M | Batch: tabs only disabled at top level; shared UIs updated off the EDT; Graphs menu enabled; reload races the worker | Recursive disable + menus; per-product `initGraph` on the EDT (`invokeAndWait`; execution stays in the worker); `loadGraph` refused while processing. `testSetEnabledRecursive` |
+| R2-14 M | Batch: tabs only disabled at top level; shared UIs updated off the EDT; Graphs menu enabled; reload races the worker | Recursive disable + menus; only the operator-UI calls of graph initialisation run on the EDT (`UiThread`, see 8c); `loadGraph` refused while processing. `testSetEnabledRecursive`, `testUiAccessedOnEdtFromWorker` |
 | R2-15 M | Batch DONE reported every existing output incl. partial/stale ones; cancel left partial outputs that "skip existing" treats as done | DONE reports outputs processed or skipped in this run; partial outputs of a cancelled product are listed in a warning |
 | R2-16 M | VirtualStack: messages named the wrong input; every secondary opened and never disposed on each validation | `BatchGraphDialog.getInputName` hook (overridden by VirtualStack); products disposed (microwave-toolbox) |
-| R2-17 M | MultiGraph: tabs editable and read off the EDT during a run; re-show while processing replaced the graphs | Recursive disable; `initGraph` on the EDT; `show()` does not re-create graphs while processing |
+| R2-17 M | MultiGraph: tabs editable and read off the EDT during a run; re-show while processing replaced the graphs | Recursive disable; operator-UI calls on the EDT (8c); `show()` does not re-create graphs while processing |
 | R2-18 M | Wizards: no panel cancelled its embedded processing on close; `setProcessing(true)` never called | `MSG.STARTED` / `BatchMSG.STARTED` set the wizard's processing state; closing a processing wizard asks; `cancelAndRelease()` on Graph Builder/Batch dialogs; the six microwave processing panels override `dispose()`; map panel worker cancelled |
 | R2-19 M | `ProductSetPanel.setEditable(false)` undone by any table event | `updateComponents` honours the lock |
 | R2-20 M | Queued detail reads not cancellable (shared pool kept reading after Clear/close) | Rows marked removed on remove/clear; queued reads skip them |
@@ -347,8 +347,7 @@ cell being edited; registry catches `LinkageError`; microwave `ProjectFile` read
 
 - **No UI-level tests** for the dialogs (process threads, close, tab restore), SourceUI/SubsetUI/ReprojectionUI/
   ResamplingUI round trips, or wizards; these were verified by reading code only and need an in-app check.
-- Batch: each product's `initGraph` now runs on the EDT (opening its products freezes the UI briefly per product);
-  operator UIs are still shared by all graphs of a batch (by design of the batch dialog).
+- Batch: operator UIs are still shared by all graphs of a batch (by design of the batch dialog).
 - Partial outputs of a cancelled batch product are reported, not deleted.
 - Cancel on the Graph Builder disposes the context right after `GraphProcessor` returns; tiles still in flight
   may log errors (engine: `GraphProcessor` returns on cancel without waiting).
@@ -356,3 +355,15 @@ cell being edited; registry catches `LinkageError`; microwave `ProjectFile` read
   guard ineffective (`TransferableProxy`), `FileModel` stale columns on refresh, SingleOperatorDialog cancel
   feedback, ResamplingUI reference-band combo empty when sources precede `CreateOpTab`, world-map boundary cache
   not invalidated when a product's geo-coding changes.
+
+### 8c. Operator UI calls on the EDT (2026-12-16)
+
+The first round-2 fix ran each product's whole `initGraph` on the EDT (`invokeAndWait`) in Batch and Multi-graph,
+which froze SNAP while products were opened and operators initialised (TOPS setup, DEM, orbit downloads) and made
+Cancel unresponsive. Replaced by marshalling only the calls that touch operator UIs:
+`GraphExecuter.assignAllParameters` (UI `updateParameters`/`convertToDOM`) and the graph-context node updater
+`GraphNodeList.updateGraphNode` (`setSourceProducts` → `initParameters` → `updateParameters`) run through
+`UiThread.run` (direct on the EDT, `invokeAndWait` otherwise, exceptions rethrown). Product opening and operator
+initialisation stay in the worker. No deadlock: no caller waits on the EDT for a thread that initialises a graph
+(the dialogs only use `SwingWorker.done()`). Test: `testUiAccessedOnEdtFromWorker` (UI reached on the EDT from a
+non-EDT thread; UI errors propagate).

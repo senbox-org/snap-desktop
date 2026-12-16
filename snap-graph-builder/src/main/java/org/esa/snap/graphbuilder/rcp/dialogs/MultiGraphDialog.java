@@ -362,20 +362,8 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
                         publish("Processing " + graphEx.getGraphDescription());
 
                     try {
-                        // the operator UIs are updated during initialisation: on the EDT
-                        final boolean[] complete = new boolean[1];
-                        final Exception[] error = new Exception[1];
-                        SwingUtilities.invokeAndWait(() -> {
-                            try {
-                                complete[0] = graphEx.initGraph();
-                            } catch (Exception e) {
-                                error[0] = e;
-                            }
-                        });
-                        if (error[0] != null) {
-                            throw error[0];
-                        }
-                        if (!complete[0]) {
+                        // runs in this worker; only the operator UI updates go to the EDT
+                        if (!graphEx.initGraph()) {
                             throw new GraphException("Graph is incomplete");
                         }
                         if (graphEx.executeGraph(SubProgressMonitor.create(pm, 100)) == GraphExecuter.ExecutionStatus.CANCELLED) {

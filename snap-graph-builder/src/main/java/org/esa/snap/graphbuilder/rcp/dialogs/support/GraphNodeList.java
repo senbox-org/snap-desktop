@@ -198,11 +198,18 @@ public class GraphNodeList {
         }
     }
 
+    /**
+     * Called by the graph context before a node's operator is initialised (possibly on a worker thread): the
+     * operator UI gets the node's source products and writes its parameters. The UI is a Swing component, so this
+     * runs on the EDT; opening products and initialising operators stay on the calling thread.
+     */
     void updateGraphNode(GraphNode graphNode, NodeContext context) throws GraphException {
-        if (context.getOperator() != null) {
-            graphNode.setSourceProducts(context.getSourceProducts());
-        }
-        graphNode.updateParameters();
+        UiThread.run(() -> {
+            if (context.getOperator() != null) {
+                graphNode.setSourceProducts(context.getSourceProducts());
+            }
+            graphNode.updateParameters();
+        });
     }
 
     void registerGraphNodeUpdaters(final GraphContext graphContext) {
