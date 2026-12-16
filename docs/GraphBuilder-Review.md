@@ -367,3 +367,44 @@ Cancel unresponsive. Replaced by marshalling only the calls that touch operator 
 initialisation stay in the worker. No deadlock: no caller waits on the EDT for a thread that initialises a graph
 (the dialogs only use `SwingWorker.done()`). Test: `testUiAccessedOnEdtFromWorker` (UI reached on the EDT from a
 non-EDT thread; UI errors propagate).
+
+## 9. Review round 3 (2026-12-16) and fixes
+
+Third adversarial pass (5 reviewers) on b62795f93 + dd241f1dc and the microwave branch. Two blockers, both
+regressions of round 2; all blockers and majors fixed. Tests: 87 in the module (was 75); the SubsetUI blocker test
+was checked to fail with the defect reintroduced.
+
+| ID | Finding | Fix |
+|---|---|---|
+| R3-1 B (regression) | SubsetUI: refilling the reference-band combo fired its listener; with no selection the raster was 1×1 and the round-2 clamp collapsed the pixel region on every refresh (multi-size products) | Listener ignores the refill; `updateParametersReferenceBand` does nothing without a known reference size. `testSubsetRegionSurvivesRefreshOfMultiSizeProduct` |
+| R3-2 B (regression) | Wizards stayed "processing" after a successful run (DONE did not reset the state set by STARTED): TerrainFlattened could not go past its process step | `WizardPanel.processingDone()` resets it for graph and batch DONE. `WizardPanelListenerTest` |
+| R3-3 M (regression) | Re-enabling after a Batch/Multi run enabled every field of the operator tabs, overriding the UIs' own enable logic | `EditLock` disables only enabled components and restores exactly those. `testEditLockRestoresOwnStates` |
+| R3-4 M (regression) | Mosaic wizard: `setTargetFolder` now named outputs after the input file (suffix lost, Write tab removed), an input in the target folder could be its own target | The folder only sets the Write tab's directory (names/format from the graph as before); targets equal to an input are rejected. `testFindInputCollision` |
+| R3-5 M | VirtualStack graph 0 named/formatted by its Write UI, the other stacks by secondary name and graph format | Computed targets are fixed parameters (`GraphExecuter.setFixedOperatorParam`); VirtualStack uses the Write tab's directory and format for all (microwave-toolbox). `testFixedParameterNotOverwrittenByUi` |
+| R3-6 M | Kept template/unconvertible parameters ignored every UI edit (e.g. `Read.file=$input` could not be replaced) | Kept only until the UI writes a value different from its first one (a user edit); then the UI wins. `testTemplateReplacedByUserEdit`, `testUnconvertibleParameterKept` |
+| R3-7 M | Failed initialisation reset the operator UIs from the batch worker (off the EDT); dispose errors masked the original | Reset through `UiThread`, errors added as suppressed. `testFailedInitResetsUisOnEdt` |
+| R3-8 M | SourceUI: choosing the product for a missing input reset bands/masks/region to the full scene; re-choosing the product already shown fired no event | The graph's options are applied to the chosen product; the selector shows no product while the input is missing. `testSourceUiMissingInputThenSelected` |
+| R3-9 M | SubsetUI: invalid WKT saved without region (full scene); a new reference band clamped the region destructively | The region of the graph is kept while the WKT is invalid; the region is rescaled to the new reference band size |
+| R3-10 M | ResamplingUI substituted a missing reference band after a product change | The requested band is tried on each new product |
+| R3-11 M | ReprojectionUI computed geometry in the form CRS when a `wktFile` (or undecodable code) was kept; decoding more lenient than ReprojectionOp | The WKT file is read for the geometry; codes decoded like the operator (`decodeCrsCode`); undecodable CRS shown as error, no form CRS used. `testReprojectionDecodeCrsCode` |
+| R3-12 M | OperatorUIRegistry: a `LinkageError` in the module loop or descriptor creation still broke the registry | Caught in both places |
+| R3-13 M | Drop/paste validated every file on the EDT | Validated in a background worker, added on the EDT |
+| R3-14 M | Queued detail reads continued after the dialog was closed | `FileTableModel.dispose()` / `ProductSetPanel.releaseResources()`, called by the batch dialog on close |
+
+Also fixed (minors): BandMaths no longer accepts int64/uint64 (SNAP images cannot hold them); the Graph Builder
+rolls back its processing lock if starting the run fails; operator UIs are released only once; an empty
+ProductSet-Reader stays connected (its own error is reported); batch progress advances for skipped, failed and
+colliding products; SourceUI keeps the graph's format even if the file's readers do not offer it;
+`NestWorldMapPane` logs an initialisation failure instead of opening a modal dialog from its constructor (found
+because it blocked the headless SubsetUI test).
+
+### 9a. Remaining / not changed
+
+- Dialog lifecycles (Graph Builder close/cancel, Batch/Mosaic/VirtualStack runs, wizards) still need a check in
+  the running application; only their logic pieces are unit-tested.
+- Operator UIs remain shared by all graphs of a batch.
+- Round-3 minors not addressed: duplicate-add selection events, `getUnreadCount` counting reads in progress,
+  `FileModel` stale columns, own-drop guard, ProductSetPanel O(N²) updates, SubGraph nesting/relative paths,
+  Quantization saves without validation, TargetUI trailing-space names, PixEx `${startDate}` placeholders.
+- Build note: a local `E:\cache\.m2` snapshot of `snap-core` (2026-12-16, remote) lacked its tests jar; it was
+  fetched once with `mvn dependency:get` to run the module tests offline.
