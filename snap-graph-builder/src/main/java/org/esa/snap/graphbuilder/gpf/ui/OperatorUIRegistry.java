@@ -160,7 +160,7 @@ public class OperatorUIRegistry {
         if (systemClassLoader != null) {
             try {
                 return checkType(systemClassLoader.loadClass(className), attributeName, expectedType);
-            } catch (ClassNotFoundException e) {
+            } catch (ClassNotFoundException | LinkageError e) {
                 // fall back to probing the module class loaders
             }
         }

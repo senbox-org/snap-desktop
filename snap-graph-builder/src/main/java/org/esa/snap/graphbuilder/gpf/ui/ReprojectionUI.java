@@ -125,7 +125,7 @@ public class ReprojectionUI extends BaseOperatorUI {
                     if (crsCode != null && predefinedCrsUI.selectCrsInfoByCrsName(crsCode.toString())) {
                         predefinedCrsUI.getRadioButton().setSelected(true);
                         crsSelectionPanel.prepareShow();
-                        preservedCrs = null;
+                        releasePreservedIfShown(crs);
                     }else{
                         if (crs instanceof ProjectedCRS projectedCRS) {
                             final Projection conversionFromBase = projectedCRS.getConversionFromBase();
@@ -136,7 +136,7 @@ public class ReprojectionUI extends BaseOperatorUI {
                             customCrsUI.setCustom(geodeticDatum, operationMethod, parameterValues);
                             customCrsUI.getRadioButton().setSelected(true);
                             crsSelectionPanel.prepareShow();
-                            preservedCrs = null;
+                            releasePreservedIfShown(crs);
                         }
                     }
                 } catch (FactoryException e) {
@@ -347,11 +347,59 @@ public class ReprojectionUI extends BaseOperatorUI {
         return crs;
     }
 
+    /**
+     * The CRS of the graph is only replaced by the form when the form really shows the same CRS (a predefined CRS
+     * matched by name, or a custom CRS with an unknown datum/method, may differ).
+     */
+    private void releasePreservedIfShown(final CoordinateReferenceSystem loaded) {
+        try {
+            final Product product = getSourceProduct();
+            final CoordinateReferenceSystem shown = product != null ?
+                    crsSelectionPanel.getCrs(ProductUtils.getCenterGeoPos(product)) : null;
+            if (shown != null && CRS.equalsIgnoreMetadata(loaded, shown)) {
+                preservedCrs = null;
+            } else {
+                SystemUtils.LOG.info("ReprojectionUI: the CRS of the graph cannot be shown exactly; it is kept unchanged");
+            }
+        } catch (Exception e) {
+            SystemUtils.LOG.info("ReprojectionUI: the CRS of the graph is kept unchanged: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Decodes the CRS kept from the graph (EPSG/AUTO code or WKT) for the output geometry; AUTO codes are centred
+     * on the product. Null if it cannot be decoded.
+     */
+    private CoordinateReferenceSystem decodePreservedCrs(final Product product) {
+        if (preservedCrs == null) {
+            return null;
+        }
+        try {
+            if (isWkt(preservedCrs)) {
+                return CRS.parseWKT(preservedCrs);
+            }
+            String code = preservedCrs.trim();
+            if (code.toUpperCase().startsWith("AUTO") && code.indexOf(',') < 0 && product != null) {
+                final org.esa.snap.core.datamodel.GeoPos center = ProductUtils.getCenterGeoPos(product);
+                code = code + "," + center.getLon() + "," + center.getLat();
+            }
+            if (!code.contains(":")) {
+                code = "EPSG:" + code;
+            }
+            return CRS.decode(code, true);
+        } catch (Exception e) {
+            SystemUtils.LOG.fine("ReprojectionUI: unable to decode " + preservedCrs + ": " + e.getMessage());
+            return null;
+        }
+    }
+
     private void updateCRS() {
         final Product sourceProduct = getSourceProduct();
         try {
             if (sourceProduct != null) {
-                crs = crsSelectionPanel.getCrs(ProductUtils.getCenterGeoPos(sourceProduct));
+                // the output geometry is computed in the CRS that is written: the one kept from the graph if any
+                final CoordinateReferenceSystem preserved = decodePreservedCrs(sourceProduct);
+                crs = preserved != null ? preserved : crsSelectionPanel.getCrs(ProductUtils.getCenterGeoPos(sourceProduct));
                 infoForm.setCenterPos(ProductUtils.getCenterGeoPos(sourceProduct));
                 if (outputGeometryModel != null) {
                     outputGeometryModel.setSourceProduct(sourceProduct);

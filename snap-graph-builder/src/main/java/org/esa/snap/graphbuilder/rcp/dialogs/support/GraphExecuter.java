@@ -49,7 +49,11 @@ public class GraphExecuter extends Observable {
     private GraphProcessor processor;
     private String graphDescription = "";
     private File lastLoadedGraphFile = null;
-    private volatile boolean executing = false;
+    private final java.util.concurrent.atomic.AtomicBoolean executing = new java.util.concurrent.atomic.AtomicBoolean(false);
+    // set by a dialog from pressing Run until processing has ended (also covers the time before executeGraph)
+    private volatile boolean locked = false;
+    // false when the last initGraph did not initialise the current graph (incomplete): executeGraph refuses
+    private boolean contextValid = false;
 
     private final GraphNodeList graphNodeList = new GraphNodeList();
     private final static String LAST_GRAPH_PATH = "graphbuilder.last_graph_path";
@@ -89,11 +93,18 @@ public class GraphExecuter extends Observable {
      * @return true while {@link #executeGraph(ProgressMonitor)} runs. The graph must not be modified meanwhile.
      */
     public boolean isExecuting() {
-        return executing;
+        return executing.get() || locked;
+    }
+
+    /**
+     * Locks the graph against edits from pressing Run until processing has ended.
+     */
+    public void setLocked(final boolean locked) {
+        this.locked = locked;
     }
 
     private void checkNotExecuting() {
-        if (executing) {
+        if (isExecuting()) {
             throw new IllegalStateException("The graph cannot be modified while it is being processed");
         }
     }
@@ -285,7 +296,7 @@ public class GraphExecuter extends Observable {
      * @throws GraphException if the graph is being processed, contains a cycle or cannot be initialised
      */
     public boolean initGraph() throws GraphException {
-        if (executing) {
+        if (executing.get()) {
             throw new GraphException("The graph is being processed");
         }
         final List<String> cycle = graphNodeList.findCycle();
@@ -304,19 +315,21 @@ public class GraphExecuter extends Observable {
                 graphNodeList.registerGraphNodeUpdaters(graphContext);
                 graphContext.init(null);
             } catch (GraphException e) {
-                disposeGraphContext();
+                disposeFailedContext();
                 throw e;
-            } catch (Exception | StackOverflowError e) {
-                disposeGraphContext();
+            } catch (Exception | StackOverflowError | LinkageError e) {
+                disposeFailedContext();
                 SystemUtils.LOG.log(Level.WARNING, "Unable to initialise graph", e);
                 throw new GraphException(messageOf(e), e);
             } finally {
                 snapshot.restore();
             }
+            contextValid = true;
             return true;
         }
-        // never leave a stale context of a previous graph that could be executed by mistake
-        disposeGraphContext();
+        // the context of the previous complete graph is kept (the operator UIs still show its products) but can
+        // no longer be executed
+        contextValid = false;
         return false;
     }
 
@@ -326,6 +339,23 @@ public class GraphExecuter extends Observable {
             return msg;
         }
         return e.getCause() != null && e.getCause() != e ? messageOf(e.getCause()) : e.toString();
+    }
+
+    /**
+     * Disposes a partially initialised context; the operator UIs must not keep its (now disposed) products.
+     */
+    private void disposeFailedContext() {
+        contextValid = false;
+        disposeGraphContext();
+        for (GraphNode n : graphNodeList.getGraphNodes()) {
+            if (n.getOperatorUI() != null) {
+                try {
+                    n.getOperatorUI().setSourceProducts(null);
+                } catch (Exception e) {
+                    SystemUtils.LOG.log(Level.FINE, "Unable to reset the source products of " + n.getID(), e);
+                }
+            }
+        }
     }
 
     private void recreateGraphContext() throws GraphException {
@@ -339,7 +369,7 @@ public class GraphExecuter extends Observable {
      * Disposes the current graph context (operators and the products they opened). Safe to call repeatedly.
      */
     public void disposeGraphContext() {
-        if (executing) {
+        if (executing.get()) {
             throw new IllegalStateException("The graph context cannot be disposed while it is being processed");
         }
         if (graphContext != null) {
@@ -348,6 +378,7 @@ public class GraphExecuter extends Observable {
             } finally {
                 graphContext = null;
                 processor = null;
+                contextValid = false;
             }
         }
     }
@@ -360,14 +391,16 @@ public class GraphExecuter extends Observable {
      * @throws GraphException if the graph has not been initialised
      */
     public ExecutionStatus executeGraph(ProgressMonitor pm) throws GraphException {
-        if (graphContext == null || processor == null) {
+        if (graphContext == null || processor == null || !contextValid) {
             throw new GraphException("The graph has not been initialised");
         }
-        executing = true;
+        if (!executing.compareAndSet(false, true)) {
+            throw new GraphException("The graph is already being processed");
+        }
         try {
             processor.executeGraph(graphContext, pm);
         } finally {
-            executing = false;
+            executing.set(false);
         }
         return pm.isCanceled() ? ExecutionStatus.CANCELLED : ExecutionStatus.COMPLETED;
     }
@@ -410,15 +443,25 @@ public class GraphExecuter extends Observable {
      */
     void writeGraph(final String filePath) throws GraphException {
         final String xml = getGraphAsString();
-        final Path target = new File(filePath).getAbsoluteFile().toPath();
+        Path target = new File(filePath).getAbsoluteFile().toPath();
+        try {
+            if (Files.isSymbolicLink(target)) {
+                // write through the link instead of replacing it by a regular file
+                target = target.toRealPath();
+            }
+        } catch (IOException e) {
+            throw new GraphException("Unable to write graph to " + filePath + '\n' + messageOf(e), e);
+        }
         Path tmp = null;
         try {
             final Path dir = target.getParent();
             if (dir != null) {
                 Files.createDirectories(dir);
             }
-            tmp = Files.createTempFile(dir, target.getFileName().toString(), ".tmp");
+            // short prefix: the temp name must not exceed the file name length limit
+            tmp = Files.createTempFile(dir, ".graph", ".tmp");
             Files.write(tmp, xml.getBytes(StandardCharsets.UTF_8));
+            applyPermissions(tmp, target);
             try {
                 Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (IOException e) {
@@ -434,6 +477,23 @@ public class GraphExecuter extends Observable {
                     // best effort
                 }
             }
+        }
+    }
+
+    /**
+     * Temp files are created owner-only; the saved graph gets the permissions of the file it replaces, or the usual
+     * rw-r--r-- for a new file (POSIX file systems only).
+     */
+    private static void applyPermissions(final Path tmp, final Path target) {
+        try {
+            if (Files.getFileStore(tmp).supportsFileAttributeView(java.nio.file.attribute.PosixFileAttributeView.class)) {
+                final java.util.Set<java.nio.file.attribute.PosixFilePermission> perms = Files.exists(target) ?
+                        Files.getPosixFilePermissions(target) :
+                        java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--");
+                Files.setPosixFilePermissions(tmp, perms);
+            }
+        } catch (IOException | UnsupportedOperationException e) {
+            SystemUtils.LOG.log(Level.FINE, "Unable to set the permissions of " + target, e);
         }
     }
 
@@ -466,14 +526,14 @@ public class GraphExecuter extends Observable {
         final Graph graphFromFile;
         try {
             graphFromFile = GPFProcessor.readGraph(new InputStreamReader(fileStream, StandardCharsets.UTF_8), null);
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
             throw new GraphException("Unable to load graph " + name + '\n' + messageOf(e), e);
         }
         try {
             setGraph(graphFromFile, addUI);
         } catch (GraphException e) {
             throw e;
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
             throw new GraphException("Unable to load graph " + name + '\n' + messageOf(e), e);
         }
         lastLoadedGraphFile = file;

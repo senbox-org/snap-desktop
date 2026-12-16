@@ -182,6 +182,8 @@ public abstract class WizardPanel extends JPanel {
                 if (finishing) {
                     getOwner().dispose();
                 }
+            } else if (msg.equals(MSG.STARTED)) {
+                getOwner().setProcessing(true);
             } else if (msg.equals(MSG.UPDATE)) {
                 // processing failed or was cancelled: the wizard stays open and can be used again
                 finishing = false;
@@ -213,7 +215,8 @@ public abstract class WizardPanel extends JPanel {
         }
 
         public void notifyMSG(final BatchMSG msg, final String text) {
-            if (msg.equals(BatchMSG.UPDATE)) {
+            if (msg.equals(BatchMSG.STARTED)) {
+                getOwner().setProcessing(true);
             }
         }
     }

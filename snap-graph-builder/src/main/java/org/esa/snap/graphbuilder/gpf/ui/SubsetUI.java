@@ -80,6 +80,8 @@ public class SubsetUI extends BaseOperatorUI {
     private Geometry customGeoRegion = null;
     private String lastGeoText = "";
     private boolean invalidNumber = false;
+    // typed WKT that could not be parsed: kept in the field and reported, never replaced by the map selection
+    private boolean invalidWkt = false;
     private Polygon polygonRegion = null;
     private File vectorFile = null;
     private static final int MIN_SUBSET_SIZE = 1;
@@ -179,7 +181,12 @@ public class SubsetUI extends BaseOperatorUI {
 
     @Override
     public void initParameters() {
-        OperatorUIUtils.initParamList(bandList, getBandNames(), (Object[])paramMap.get("sourceBands"));
+        // the field name is current (written by updateParameters); the alias may be a stale value from the graph
+        Object savedBands = paramMap.get("bandNames");
+        if (savedBands == null) {
+            savedBands = paramMap.get("sourceBands");
+        }
+        OperatorUIUtils.initParamList(bandList, getBandNames(), savedBands instanceof Object[] ? (Object[]) savedBands : null);
 
         if(paramMap.get("copyMetadata") != null){
             copyMetadata.setSelected((Boolean)paramMap.get("copyMetadata"));
@@ -268,8 +275,29 @@ public class SubsetUI extends BaseOperatorUI {
         if (invalidNumber) {
             return new UIValidation(UIValidation.State.ERROR, "The pixel region must be given as integer numbers");
         }
+        if (pixelCoordRadio.isSelected() && !(sourceProducts == null && regionX.getText().trim().isEmpty() &&
+                width.getText().trim().isEmpty())) {
+            final int x = parseInt(regionX.getText(), 0);
+            final int y = parseInt(regionY.getText(), 0);
+            final int w = parseInt(width.getText(), 1);
+            final int h = parseInt(height.getText(), 1);
+            if (w < 1 || h < 1) {
+                // SubsetOp would silently use the full scene for an empty region
+                return new UIValidation(UIValidation.State.ERROR, "The width and height of the region must be at least 1");
+            }
+            if (x < 0 || y < 0) {
+                return new UIValidation(UIValidation.State.ERROR, "The region offsets must not be negative");
+            }
+            if (sourceProducts != null && sourceProducts.length > 0 &&
+                    (x >= getRasterReferenceWidth() || y >= getRasterReferenceHeight())) {
+                return new UIValidation(UIValidation.State.ERROR, "The region starts outside the product");
+            }
+        }
         if (geoCoordRadio.isSelected()) {
             getGeoRegion();
+            if (invalidWkt) {
+                return new UIValidation(UIValidation.State.ERROR, "The geographic region is not valid WKT: " + geoText.getText());
+            }
             if (geoRegion == null || geoRegion.isEmpty() || geoRegion.getArea() <= 0) {
                 return new UIValidation(UIValidation.State.ERROR, "Select a geographic region on the world map or enter it as WKT");
             }
@@ -305,7 +333,9 @@ public class SubsetUI extends BaseOperatorUI {
 
     @Override
     public void updateParameters() {
-        OperatorUIUtils.updateParamList(bandList, paramMap, "bandNames");
+        // the selection is restored into the list, so an empty selection clears it
+        OperatorUIUtils.updateParamList(bandList, paramMap, "bandNames", true);
+        paramMap.remove("sourceBands");
         paramMap.put("copyMetadata", copyMetadata.isSelected());
 
         paramMap.remove("referenceBand");
@@ -462,18 +492,16 @@ public class SubsetUI extends BaseOperatorUI {
         }
         paramMap.remove("geoRegion");
         paramMap.remove("region");
-        final String regionXStr = regionX.getText();
-        if (regionXStr != null && !regionXStr.isEmpty())
-            x = Integer.parseInt(regionXStr);
-        final String regionYStr = regionY.getText();
-        if (regionYStr != null && !regionYStr.isEmpty())
-            y = Integer.parseInt(regionYStr);
-        final String widthStr = width.getText();
-        if (widthStr != null && !widthStr.isEmpty())
-            w = Integer.parseInt(widthStr);
-        final String heightStr = height.getText();
-        if (heightStr != null && !heightStr.isEmpty())
-            h = Integer.parseInt(heightStr);
+        if (!vectorFileRadio.isSelected()) {
+            paramMap.remove(POLYGON_REGION_PARAMETER);
+            paramMap.remove(VECTOR_FILE_PARAMETER);
+        }
+        final int[] xw = clampInterval(parseInt(regionX.getText(), x), parseInt(width.getText(), w), Math.max(1, w));
+        final int[] yh = clampInterval(parseInt(regionY.getText(), y), parseInt(height.getText(), h), Math.max(1, h));
+        x = xw[0];
+        w = xw[1];
+        y = yh[0];
+        h = yh[1];
 
         getGeoRegion();
         if (geoCoordRadio.isSelected() && geoRegion != null) {
@@ -645,7 +673,8 @@ public class SubsetUI extends BaseOperatorUI {
         final Envelope env = geometry.getEnvelopeInternal();
         worldMapUI.setSelectionStart((float) env.getMaxY(), (float) env.getMinX());
         worldMapUI.setSelectionEnd((float) env.getMinY(), (float) env.getMaxX());
-        customGeoRegion = geometry.equalsTopo(new GeometryFactory().toGeometry(env)) ? null : geometry;
+        // any geometry other than an axis-parallel rectangle is kept exactly (isRectangle never throws)
+        customGeoRegion = geometry.isRectangle() ? null : geometry;
     }
 
     private void getGeoRegion() {
@@ -653,11 +682,14 @@ public class SubsetUI extends BaseOperatorUI {
         if (geoCoordRadio.isSelected()) {
             // WKT typed without pressing Update is taken as well
             final String typed = geoText.getText().trim();
+            invalidWkt = false;
             if (!typed.isEmpty() && !typed.equals(lastGeoText)) {
                 try {
                     setSelectionFromGeometry(new WKTReader().read(typed));
                 } catch (Exception e) {
                     SystemUtils.LOG.warning("Invalid geographic region WKT: " + e.getMessage());
+                    invalidWkt = true;
+                    return;     // keep the user's text; validateParameters reports it
                 }
             }
             final GeoPos[] selectionBox = worldMapUI.getSelectionBox();

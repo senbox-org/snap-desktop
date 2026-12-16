@@ -134,7 +134,7 @@ public class BandMathsOpUI extends BaseOperatorUI {
     }
 
     private static final java.util.List<String> VALID_TYPES = java.util.Arrays.asList(
-            "int8", "uint8", "int16", "uint16", "int32", "uint32", "float32", "float64");
+            "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "float64");
 
     /**
      * @return the no-data value, null for an empty or invalid text (a decimal comma is accepted)
@@ -157,7 +157,8 @@ public class BandMathsOpUI extends BaseOperatorUI {
         }
 
         bandDesc.name = paramBand.getValueAsText();
-        bandDesc.type = paramBandType.getValueAsText();
+        final String type = paramBandType.getValueAsText();
+        bandDesc.type = type != null ? type.trim().toLowerCase() : null;
         bandDesc.unit = paramBandUnit.getValueAsText();
         // empty = no no-data value; 0 would mask every real zero pixel
         bandDesc.noDataValue = parseNoDataValue(paramNoDataValue.getValueAsText());

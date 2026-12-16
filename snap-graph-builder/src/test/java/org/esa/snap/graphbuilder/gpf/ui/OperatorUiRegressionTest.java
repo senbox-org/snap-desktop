@@ -60,6 +60,8 @@ public class OperatorUiRegressionTest {
         assertEquals("subset_1.5km", TargetUI.getProductName("subset_1.5km", "BEAM-DIMAP"));
         assertEquals("S1A_IW_GRDH_1SDV_20200101T000000", TargetUI.getProductName("S1A_IW_GRDH_1SDV_20200101T000000.tif", "GeoTIFF"));
         assertEquals("name.v2", TargetUI.getProductName("name.v2.dim", null));
+        // round 2: only the extension of the output format is removed
+        assertEquals("x.nc", TargetUI.getProductName("x.nc", "BEAM-DIMAP"));
     }
 
     @Test
@@ -89,7 +91,8 @@ public class OperatorUiRegressionTest {
         assertTrue(ReprojectionUI.isWkt("GEOGCS[\"WGS84\", DATUM[\"WGS_1984\"]]"));
     }
 
-    // RG-3: an empty selection clears the list once the list is populated, keeps it before
+    // RG-3 (round 2): by default an empty selection never wipes a saved value (UIs that do not restore the
+    // selection); UIs that restore it opt in to clearing
     @Test
     public void testUpdateParamList() {
         final Map<String, Object> params = new HashMap<>();
@@ -101,7 +104,16 @@ public class OperatorUiRegressionTest {
 
         final JList<String> populated = new JList<>(new String[]{"a", "b"});
         OperatorUIUtils.updateParamList(populated, params, "bands");
+        assertArrayEquals(new String[]{"a"}, (String[]) params.get("bands"));
+
+        OperatorUIUtils.updateParamList(empty, params, "bands", true);
+        assertArrayEquals(new String[]{"a"}, (String[]) params.get("bands"));
+        OperatorUIUtils.updateParamList(populated, params, "bands", true);
         assertArrayEquals(new String[0], (String[]) params.get("bands"));
+
+        populated.setSelectedIndex(1);
+        OperatorUIUtils.updateParamList(populated, params, "bands");
+        assertArrayEquals(new String[]{"b"}, (String[]) params.get("bands"));
     }
 
     // WM-1: the selection box returns copies; normalising them must not change the selection

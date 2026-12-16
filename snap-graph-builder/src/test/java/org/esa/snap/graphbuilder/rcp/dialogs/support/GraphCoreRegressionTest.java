@@ -344,10 +344,16 @@ public class GraphCoreRegressionTest {
             list.add(new GraphNode(n));
         }
 
-        final ProductSetUIHandler handler = new ProductSetUIHandler(graph, list);
+        // as in GraphExecuter.initGraph: expand, then restore with the snapshot
+        final GraphSnapshot snapshot = new GraphSnapshot(graph, list);
+        new ProductSetUIHandler(graph, list);
         // expanded: each consumer reads its own two products, trimmed names
         assertEquals(2, list.findGraphNode("C1").getSources().size());
         assertEquals(2, list.findGraphNode("C2").getSources().size());
+        assertTrue(list.findGraphNode("C1").getSources().get(0).startsWith("inserted--ProductSet-Reader--"));
+        assertTrue(list.findGraphNode("C2").getSources().get(0).startsWith("inserted--ProductSet-Reader(2)--"));
+        // the first reader keeps the source name of the product set (single-input operators look it up)
+        assertEquals("sourceProduct", graph.getNode("C1").getSource(0).getName());
         for (Node n : graph.getNodes()) {
             if (n.getId().startsWith("inserted--ProductSet-Reader(2)")) {
                 final String file = n.getConfiguration().getChild("file").getValue();
@@ -355,9 +361,160 @@ public class GraphCoreRegressionTest {
             }
         }
 
-        handler.restore();
+        snapshot.restore();
         assertEquals(Arrays.asList("ProductSet-Reader"), list.findGraphNode("C1").getSources());
         assertEquals(Arrays.asList("ProductSet-Reader(2)"), list.findGraphNode("C2").getSources());
+    }
+
+    // round 2: only real gpt variables are templates; operator placeholders like Collocate's stay editable
+    @Test
+    public void testTemplateDetection() {
+        assertTrue(GraphNode.isTemplateElement(elem("file", "$input")));
+        assertTrue(GraphNode.isTemplateElement(elem("file", "${input}")));
+        assertTrue(GraphNode.isTemplateElement(elem("file", " $sourceProduct.file ")));
+        assertFalse(GraphNode.isTemplateElement(elem("p", "${ORIGINAL_NAME}_M")));
+        assertFalse(GraphNode.isTemplateElement(elem("p", "${ORIGINAL_NAME}_S${SLAVE_NUMBER_ID}")));
+        assertFalse(GraphNode.isTemplateElement(elem("p", "${ORIGINAL_NAME}")));
+        assertFalse(GraphNode.isTemplateElement(elem("p", "costs $5")));
+    }
+
+    private static DomElement elem(String name, String value) {
+        final XppDomElement e = new XppDomElement(name);
+        e.setValue(value);
+        return e;
+    }
+
+    // round 2: a template stored under the field name is not duplicated when the UI writes the alias
+    @Test
+    public void testTemplateUnderFieldNameNotDuplicated() throws Exception {
+        final GraphNode n = new GraphNode(node("S", "Subset", "bandNames", "$bands"));
+        final StubUI ui = new StubUI();
+        ui.values.put("sourceBands", "b1");       // alias of bandNames
+        n.setOperatorUI(ui);
+        n.updateParameters();
+        final DomElement config = n.getNode().getConfiguration();
+        assertNull(config.getChild("sourceBands"));
+        assertEquals("$bands", config.getChild("bandNames").getValue());
+    }
+
+    // round 2: a value the DomConverter cannot convert is kept, not dropped on save
+    @Test
+    public void testUnconvertibleParameterKept() throws Exception {
+        final Node raw = node("B", "BandMaths");
+        final DomElement tbs = raw.getConfiguration().createChild("targetBands");
+        final DomElement tb = tbs.createChild("targetBand");
+        tb.createChild("name").setValue("b");
+        tb.createChild("noDataValue").setValue("not-a-number");
+        final GraphNode n = new GraphNode(raw);
+        final StubUI ui = new StubUI();
+        ui.values.put("targetBands", "");
+        n.setOperatorUI(ui);
+        n.updateParameters();
+        final DomElement kept = n.getNode().getConfiguration().getChild("targetBands");
+        assertNotNull(kept);
+        assertEquals("not-a-number", kept.getChild("targetBand").getChild("noDataValue").getValue());
+    }
+
+    // round 2: substitution keeps position and the name of the replaced source
+    @Test
+    public void testSubstituteKeepsName() {
+        final GraphNode t = new GraphNode(node("T", "Collocate"));
+        t.connectOperatorSource("A");
+        t.connectOperatorSource("PS");
+        t.connectOperatorSource("C");
+        final String psName = t.getNode().getSource(1).getName();
+        t.substituteOperatorSource("PS", Arrays.asList("R1", "R2"));
+        assertEquals(Arrays.asList("A", "R1", "R2", "C"), t.getSources());
+        assertEquals(psName, t.getNode().getSource(1).getName());
+        final java.util.Set<String> names = new java.util.HashSet<>();
+        for (NodeSource ns : t.getNode().getSources()) {
+            assertTrue(names.add(ns.getName()));
+        }
+    }
+
+    // round 2: two SubGraph nodes fed by the same source give unique ids; consumers keep their source name
+    @Test
+    public void testSubGraphsSharingASource() throws Exception {
+        final File sub = tmp.newFile("sub.xml");
+        Files.write(sub.toPath(), ("<graph id=\"s\"><version>1.0</version>" +
+                "<node id=\"Calib\"><operator>BandMaths</operator><parameters/></node></graph>").getBytes(StandardCharsets.UTF_8));
+
+        final Graph graph = new Graph("g");
+        final GraphNodeList list = new GraphNodeList();
+        final Node read = node("Read", "Read");
+        final Node sg1 = node("SG1", "SubGraph", "graphFile", sub.getAbsolutePath());
+        sg1.addSource(new NodeSource("sourceProduct", "Read"));
+        final Node sg2 = node("SG2", "SubGraph", "graphFile", sub.getAbsolutePath());
+        sg2.addSource(new NodeSource("sourceProduct", "Read"));
+        final Node c1 = node("C1", "BandMaths");
+        c1.addSource(new NodeSource("sourceProduct", "SG1"));
+        final Node c2 = node("C2", "BandMaths");
+        c2.addSource(new NodeSource("sourceProduct", "SG2"));
+        for (Node n : new Node[]{read, sg1, sg2, c1, c2}) {
+            graph.addNode(n);
+            list.add(new GraphNode(n));
+        }
+
+        final GraphSnapshot snapshot = new GraphSnapshot(graph, list);
+        new SubGraphHandler(graph, list);
+        final String s1 = graph.getNode("C1").getSource(0).getSourceNodeId();
+        final String s2 = graph.getNode("C2").getSource(0).getSourceNodeId();
+        assertNotEquals(s1, s2);
+        assertEquals("sourceProduct", graph.getNode("C1").getSource(0).getName());
+        assertEquals("Read", graph.getNode(s1).getSource(0).getSourceNodeId());
+
+        snapshot.restore();
+        assertEquals("SG1", graph.getNode("C1").getSource(0).getSourceNodeId());
+        assertEquals(5, graph.getNodeCount());
+    }
+
+    // round 2: an incomplete graph cannot be executed with a stale context; the lock blocks edits
+    @Test
+    public void testIncompleteGraphNotExecutableAndLock() throws Exception {
+        final GraphExecuter ex = new GraphExecuter();
+        ex.addOperator("BandMaths");
+        assertFalse(ex.initGraph());
+        try {
+            ex.executeGraph(ProgressMonitor.NULL);
+            fail("GraphException expected");
+        } catch (GraphException expected) {
+            // ok
+        }
+        ex.setLocked(true);
+        assertTrue(ex.isExecuting());
+        try {
+            ex.addOperator("BandMaths");
+            fail("IllegalStateException expected");
+        } catch (IllegalStateException expected) {
+            // ok
+        }
+        ex.setLocked(false);
+        ex.addOperator("BandMaths");
+    }
+
+    // round 2: saving replaces an existing file, keeps its POSIX permissions, works with long names
+    @Test
+    public void testSaveReplacesAndKeepsPermissions() throws Exception {
+        final GraphExecuter ex = new GraphExecuter();
+        ex.addOperator("BandMaths");
+        final StringBuilder longName = new StringBuilder();
+        for (int i = 0; i < 230; i++) {
+            longName.append('g');
+        }
+        final File file = new File(tmp.getRoot(), longName + ".xml");
+        Files.write(file.toPath(), "old".getBytes(StandardCharsets.UTF_8));
+        final boolean posix = Files.getFileStore(file.toPath()).supportsFileAttributeView(
+                java.nio.file.attribute.PosixFileAttributeView.class);
+        if (posix) {
+            Files.setPosixFilePermissions(file.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw-r--"));
+        }
+        ex.writeGraph(file.getAbsolutePath());
+        assertTrue(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).contains("BandMaths"));
+        if (posix) {
+            assertEquals("rw-rw-r--", java.nio.file.attribute.PosixFilePermissions.toString(
+                    Files.getPosixFilePermissions(file.toPath())));
+        }
+        assertEquals(1, tmp.getRoot().listFiles().length);     // no temp file left
     }
 
     // GE-5: the snapshot restores node order and sources exactly

@@ -75,6 +75,10 @@ public class SourceUI extends BaseOperatorUI {
     private File missingFile = null;
     // polygon region loaded from the graph, kept while the user does not load another vector file
     private Object loadedPolygonRegion = null;
+    // geometry region loaded from the graph, written unchanged until the user edits the region
+    private Geometry loadedGeometryRegion = null;
+    private static final String BAND_LIST_ALIAS = "sourceBands";
+    private static final String MASK_LIST_ALIAS = "sourceMasks";
     private final JList bandList = new JList();
     private final JList maskList = new JList();
     SourceProductSelector sourceProductSelector = null;
@@ -151,8 +155,11 @@ public class SourceUI extends BaseOperatorUI {
         for (String format : formatNameList) {
             formatNameComboBox.addItem(format);
         }
-        if (selected != null) {
-            selectFormat(selected.toString());
+        // keep the format only if it can read the new product; otherwise let SNAP decide
+        if (selected != null && formatNameList.contains(selected.toString())) {
+            formatNameComboBox.setSelectedItem(selected);
+        } else {
+            formatNameComboBox.setSelectedItem(ANY_FORMAT);
         }
     }
 
@@ -202,6 +209,7 @@ public class SourceUI extends BaseOperatorUI {
         } finally {
             initializing = false;
         }
+        advancedOptionsBtn.setEnabled(getSelectedProduct() != null || advancedOptionsPanel.isVisible());
     }
 
     private void restoreAdvancedOptions() {
@@ -215,11 +223,16 @@ public class SourceUI extends BaseOperatorUI {
             copyMetadata.setSelected(Boolean.parseBoolean(String.valueOf(copyMeta)));
         }
 
+        if (missingFile != null) {
+            // the selector shows some other product: nothing is restored against it, and updateParameters keeps
+            // all parameters of the graph until the user selects the input
+            return;
+        }
         final Product prod = sourceProductSelector != null ? sourceProductSelector.getSelectedProduct() : null;
         if (prod != null) {
             setSourceProducts(new Product[]{prod});
-            OperatorUIUtils.initParamList(bandList, getBandNames(), (Object[]) paramMap.get(BAND_LIST_PARAMETER));
-            OperatorUIUtils.initParamList(maskList, getGeometries(), (Object[]) paramMap.get(MASK_LIST_PARAMETER));
+            OperatorUIUtils.initParamList(bandList, getBandNames(), listValue(BAND_LIST_PARAMETER, BAND_LIST_ALIAS));
+            OperatorUIUtils.initParamList(maskList, getGeometries(), listValue(MASK_LIST_PARAMETER, MASK_LIST_ALIAS));
         }
 
         final Object pixelRegion = paramMap.get(PIXEL_REGION_PARAMETER);
@@ -229,20 +242,21 @@ public class SourceUI extends BaseOperatorUI {
             loadedPolygonRegion = polygonRegion;
             selectRegionType(vectorFileRadio);
         } else if (geometryRegion instanceof Geometry) {
-            final Envelope env = ((Geometry) geometryRegion).getEnvelopeInternal();
+            loadedGeometryRegion = (Geometry) geometryRegion;
+            final Envelope env = loadedGeometryRegion.getEnvelopeInternal();
             updatingUI.set(true);
             try {
                 geoCoordNorthLatSpinner.setValue(MathUtils.crop(env.getMaxY(), -90.0, 90.0));
                 geoCoordSouthLatSpinner.setValue(MathUtils.crop(env.getMinY(), -90.0, 90.0));
                 geoCoordWestLongSpinner.setValue(MathUtils.crop(env.getMinX(), -180.0, 180.0));
                 geoCoordEastLongSpinner.setValue(MathUtils.crop(env.getMaxX(), -180.0, 180.0));
+                if (prod != null) {
+                    geoCodingChange();      // pixel fields for display; the loaded geometry is written unchanged
+                }
             } finally {
                 updatingUI.set(false);
             }
             selectRegionType(geoCoordRadio);
-            if (prod != null) {
-                geoCodingChange();
-            }
         } else if (pixelRegion instanceof Rectangle) {
             final Rectangle r = (Rectangle) pixelRegion;
             updatingUI.set(true);
@@ -260,6 +274,17 @@ public class SourceUI extends BaseOperatorUI {
                 syncLatLonWithXYParams();
             }
         }
+    }
+
+    private Object[] listValue(final String name, final String alias) {
+        Object value = paramMap.get(name);
+        if (value == null) {
+            value = paramMap.get(alias);
+        }
+        if (value instanceof Object[]) {
+            return (Object[]) value;
+        }
+        return value != null ? value.toString().split(",") : null;
     }
 
     private void selectRegionType(final JRadioButton radio) {
@@ -329,8 +354,11 @@ public class SourceUI extends BaseOperatorUI {
         if (pixelCoordXSpinner == null) {
             return;     // UI not created yet
         }
+        if (missingFile != null) {
+            return;     // input missing: the parameters of the graph are kept unchanged
+        }
         boolean runValidate = false;
-        if (sourceProductSelector != null && missingFile == null) {
+        if (sourceProductSelector != null) {
             final Product prod = sourceProductSelector.getSelectedProduct();
             if (prod != null && prod.getFileLocation() != null) {
                 final Object current = paramMap.get(FILE_PARAMETER);
@@ -355,8 +383,11 @@ public class SourceUI extends BaseOperatorUI {
         }
         paramMap.put(FORMAT_PARAMETER, selectedFormat);
         paramMap.put(USE_ADVANCED_OPTIONS_PARAMETER, advancedOptionsPanel.isVisible());
-        OperatorUIUtils.updateParamList(bandList, paramMap, BAND_LIST_PARAMETER);
-        OperatorUIUtils.updateParamList(maskList, paramMap, MASK_LIST_PARAMETER);
+        // the selection is restored into the lists, so an empty selection clears them
+        OperatorUIUtils.updateParamList(bandList, paramMap, BAND_LIST_PARAMETER, true);
+        OperatorUIUtils.updateParamList(maskList, paramMap, MASK_LIST_PARAMETER, true);
+        paramMap.remove(BAND_LIST_ALIAS);
+        paramMap.remove(MASK_LIST_ALIAS);
         paramMap.remove(PIXEL_REGION_PARAMETER);
         paramMap.remove(GEOMETRY_REGION_PARAMETER);
         paramMap.remove(POLYGON_REGION_PARAMETER);
@@ -365,7 +396,10 @@ public class SourceUI extends BaseOperatorUI {
             paramMap.put(PIXEL_REGION_PARAMETER, pixelRegion);
         }
         if (geoCoordRadio.isSelected()) {
-            paramMap.put(GEOMETRY_REGION_PARAMETER, getGeometry());
+            final Geometry geometry = loadedGeometryRegion != null ? loadedGeometryRegion : getGeometry();
+            if (geometry != null) {
+                paramMap.put(GEOMETRY_REGION_PARAMETER, geometry);
+            }
         }
         if (vectorFileRadio.isSelected()) {
             final Object polygon = getPolygon();
@@ -608,6 +642,9 @@ public class SourceUI extends BaseOperatorUI {
     private void updateUIStatePixelCoordsChanged(ChangeEvent event) {
         if (updatingUI.compareAndSet(false, true)) {
             try {
+                if (!initializing) {
+                    loadedGeometryRegion = null;    // the user edits the region
+                }
                 if (event != null && pixelCoordRadio.isEnabled()) {
                     pixelPanelChanged();
                     syncLatLonWithXYParams();
@@ -621,6 +658,9 @@ public class SourceUI extends BaseOperatorUI {
     private void updateUIStateGeoCoordsChanged(ChangeEvent event) {
         if (updatingUI.compareAndSet(false, true)) {
             try {
+                if (!initializing) {
+                    loadedGeometryRegion = null;    // the user edits the region
+                }
                 if (event != null && geoCoordRadio.isEnabled()) {
                     geoCodingChange();
                 }
@@ -675,10 +715,12 @@ public class SourceUI extends BaseOperatorUI {
         final Product selected = getSelectedProduct();
         final GeoCoding geoCoding = selected != null ? selected.getSceneGeoCoding() : null;
         if (geoCoding != null) {
-            final PixelPos pixelPos1 = new PixelPos((Integer) pixelCoordXSpinner.getValue(), (Integer) pixelCoordYSpinner.getValue());
-            int paramX2 = (Integer) pixelCoordWidthSpinner.getValue() + (Integer) pixelCoordXSpinner.getValue() - 1;
-            int paramY2 = (Integer) pixelCoordHeightSpinner.getValue() + (Integer) pixelCoordYSpinner.getValue() - 1;
-            final PixelPos pixelPos2 = new PixelPos(paramX2, paramY2);
+            // centres of the first and last pixel; geoBoxToPixelRegion maps them back to the same region
+            final int x = (Integer) pixelCoordXSpinner.getValue();
+            final int y = (Integer) pixelCoordYSpinner.getValue();
+            final PixelPos pixelPos1 = new PixelPos(x + 0.5, y + 0.5);
+            final PixelPos pixelPos2 = new PixelPos(x + (Integer) pixelCoordWidthSpinner.getValue() - 0.5,
+                                                    y + (Integer) pixelCoordHeightSpinner.getValue() - 0.5);
 
             final GeoPos geoPos1 = geoCoding.getGeoPos(pixelPos1, null);
             final GeoPos geoPos2 = geoCoding.getGeoPos(pixelPos2, null);
@@ -735,8 +777,9 @@ public class SourceUI extends BaseOperatorUI {
         }
         final int x0 = (int) Math.floor(finalRegion.getMinX());
         final int y0 = (int) Math.floor(finalRegion.getMinY());
-        final int x1 = (int) Math.ceil(finalRegion.getMaxX());
-        final int y1 = (int) Math.ceil(finalRegion.getMaxY());
+        // the pixel containing the maximum is included (exclusive end = floor + 1)
+        final int x1 = (int) Math.floor(finalRegion.getMaxX()) + 1;
+        final int y1 = (int) Math.floor(finalRegion.getMaxY()) + 1;
         return clampRegion(x0, y0, x1 - x0, y1 - y0, productWidth, productHeight);
     }
 

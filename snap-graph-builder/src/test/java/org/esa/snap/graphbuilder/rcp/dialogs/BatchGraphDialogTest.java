@@ -51,6 +51,20 @@ public class BatchGraphDialogTest {
         assertFalse(parameterMap.containsKey("file"));
     }
 
+    // round 2: disabling a tab reaches its fields
+    @Test
+    public void testSetEnabledRecursive() {
+        final javax.swing.JPanel tab = new javax.swing.JPanel();
+        final javax.swing.JPanel inner = new javax.swing.JPanel();
+        final javax.swing.JTextField field = new javax.swing.JTextField();
+        inner.add(field);
+        tab.add(inner);
+        BatchGraphDialog.setEnabledRecursive(tab, false);
+        assertFalse(field.isEnabled());
+        BatchGraphDialog.setEnabledRecursive(tab, true);
+        assertTrue(field.isEnabled());
+    }
+
     @Test
     public void testFindCollision() {
         final Map<String, String> used = new HashMap<>();

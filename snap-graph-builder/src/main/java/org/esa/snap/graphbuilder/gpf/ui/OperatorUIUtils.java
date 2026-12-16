@@ -83,16 +83,31 @@ public final class OperatorUIUtils {
         list.setSelectedIndices(selIndex);
     }
 
+    /**
+     * Writes the selected list items to the parameter. An empty selection never overwrites a value that is already
+     * set: most UIs populate the list without restoring the saved selection, so an empty selection does not mean
+     * the user cleared it.
+     */
     public static void updateParamList(final JList paramList, final Map<String, Object> paramMap, final String paramName) {
+        updateParamList(paramList, paramMap, paramName, false);
+    }
+
+    /**
+     * Writes the selected list items to the parameter.
+     *
+     * @param emptySelectionClears true for UIs that restore the saved selection into the list: then an empty
+     *                             selection (with a populated list) is the user's choice and clears the parameter
+     */
+    public static void updateParamList(final JList paramList, final Map<String, Object> paramMap, final String paramName,
+                                       final boolean emptySelectionClears) {
         final List selectedValues = paramList.getSelectedValuesList();
         final String names[] = new String[selectedValues.size()];
         int i = 0;
         for (Object selectedValue : selectedValues) {
             names[i++] = String.valueOf(selectedValue);
         }
-        // keep the loaded value while the list has not been populated (no source product yet);
-        // once there are items, an empty selection is a deliberate choice and clears the parameter
-        if (names.length == 0 && paramList.getModel().getSize() == 0 && paramMap.get(paramName) != null)
+        if (names.length == 0 && paramMap.get(paramName) != null &&
+                (!emptySelectionClears || paramList.getModel().getSize() == 0))
             return;
 
         paramMap.put(paramName, names);

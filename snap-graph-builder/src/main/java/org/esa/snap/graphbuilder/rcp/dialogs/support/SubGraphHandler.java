@@ -100,12 +100,14 @@ class SubGraphHandler {
         final NodeSource[] sources = subGraphOpNode.getNode().getSources();
         // a sub-graph without external sources (e.g. it contains its own reader) is inlined once
         final NodeSource[] chains = sources.length > 0 ? sources : new NodeSource[]{null};
+        final List<String> exitIds = new ArrayList<>();
         for (NodeSource source : chains) {
-            final String prefix = (source != null ? source.getSourceNodeId() : subGraphOpNode.getID());
+            // ids are unique per SubGraph node and source, also when several SubGraph nodes share a source
+            final String prefix = subGraphOpNode.getID() + "--" + (source != null ? source.getSourceNodeId() + "--" : "");
 
             final Map<String, Node> subGraphNodeMap = new HashMap<>();
             for (Node subNode : nodes) {
-                final Node newNode = new Node(prefix + subNode.getId(), subNode.getOperatorName());
+                final Node newNode = new Node(uniqueId(prefix + subNode.getId()), subNode.getOperatorName());
                 subGraphNodeMap.put(subNode.getId(), newNode);
             }
             for (Node subNode : nodes) {
@@ -128,13 +130,23 @@ class SubGraphHandler {
                     newNode.addSource(new NodeSource(source.getName(), source.getSourceNodeId()));
                 }
                 if (subNode == exitNode) {
-                    // insert at the position of the sub-graph node, keeping the source order of each consumer
-                    for (GraphNode node : connectedNodes) {
-                        node.insertOperatorSourceBefore(subGraphOpNode.getID(), newNode.getId());
-                    }
+                    exitIds.add(newNode.getId());
                 }
             }
         }
+        // the exits take the place (and source name) of the SubGraph node in each consumer
+        for (GraphNode node : connectedNodes) {
+            node.substituteOperatorSource(subGraphOpNode.getID(), exitIds);
+        }
+    }
+
+    private String uniqueId(final String id) {
+        String unique = id;
+        int cnt = 2;
+        while (graph.getNode(unique) != null) {
+            unique = id + "(" + cnt++ + ")";
+        }
+        return unique;
     }
 
     /**

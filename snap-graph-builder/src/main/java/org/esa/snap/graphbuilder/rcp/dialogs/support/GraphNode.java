@@ -64,6 +64,16 @@ public class GraphNode {
     private boolean operatorKnown = false;
     // parameter names (and aliases) declared by the operator
     private final Set<String> knownParameterNames = new HashSet<>();
+    // parameter name or alias -> parameter (field) name
+    private final Map<String, String> canonicalNames = new HashMap<>();
+    // parameters whose value from the graph could not be converted: written back unchanged
+    private final Set<String> unconvertibleNames = new HashSet<>();
+    // gpt template variable: the whole value is $name or ${name} (not e.g. Collocate's "${ORIGINAL_NAME}_M")
+    private static final java.util.regex.Pattern TEMPLATE_VARIABLE =
+            java.util.regex.Pattern.compile("\\$\\{?[A-Za-z_][A-Za-z0-9_.]*\\}?");
+    // placeholders that operators resolve themselves, never gpt template variables
+    private static final Set<String> OPERATOR_PLACEHOLDERS = new HashSet<>(java.util.Arrays.asList(
+            "${ORIGINAL_NAME}", "${SLAVE_NUMBER_ID}", "${SECONDARY_NUMBER_ID}"));
 
     private int nodeWidth = 60;
     private int nodeHeight = 25;
@@ -115,8 +125,10 @@ public class GraphNode {
         for (Property p : valueContainer.getProperties()) {
             final PropertyDescriptor descriptor = p.getDescriptor();
             knownParameterNames.add(descriptor.getName());
+            canonicalNames.put(descriptor.getName(), descriptor.getName());
             if (descriptor.getAlias() != null) {
                 knownParameterNames.add(descriptor.getAlias());
+                canonicalNames.put(descriptor.getAlias(), descriptor.getName());
             }
         }
 
@@ -149,7 +161,10 @@ public class GraphNode {
                             final Object obj = domConverter.convertDomToValue(child, null);
                             parameterMap.put(name, obj);
                         } catch (Exception e) {
-                            SystemUtils.LOG.log(Level.WARNING, "Unable to convert graph parameter " + name, e);
+                            // kept as written in the graph instead of being lost on the next save
+                            unconvertibleNames.add(canonicalName(name));
+                            SystemUtils.LOG.log(Level.WARNING, "Unable to convert graph parameter " + name +
+                                    "; it is kept unchanged", e);
                         }
                     } else {
                         final PropertyDescriptor descriptor = getDescriptor(valueContainer, name);
@@ -203,9 +218,20 @@ public class GraphNode {
      * Elements the GraphBuilder UI cannot represent and which must be written back unchanged:
      * gpt template variables ({@code $input}) and references to other parameters ({@code refid}).
      */
-    private static boolean isTemplateElement(final DomElement element) {
+    static boolean isTemplateElement(final DomElement element) {
         final String value = element.getValue();
-        return (value != null && value.trim().startsWith("$")) || element.getAttribute("refid") != null;
+        if (value != null) {
+            final String v = value.trim();
+            if (TEMPLATE_VARIABLE.matcher(v).matches() && !OPERATOR_PLACEHOLDERS.contains(v)) {
+                return true;
+            }
+        }
+        return element.getAttribute("refid") != null;
+    }
+
+    private String canonicalName(final String name) {
+        final String canonical = canonicalNames.get(name);
+        return canonical != null ? canonical : name;
     }
 
     private static PropertyDescriptor getDescriptor(final PropertyContainer valueContainer, final String name) {
@@ -289,16 +315,17 @@ public class GraphNode {
 
             final DomElement oldConfig = node.getConfiguration();
             final DomElement[] oldChildren = oldConfig != null ? oldConfig.getChildren() : new DomElement[0];
-            final Set<String> templateNames = new HashSet<>();
+            // parameters kept as in the graph, compared by parameter name so that name and alias match
+            final Set<String> keptNames = new HashSet<>(unconvertibleNames);
             for (DomElement oldChild : oldChildren) {
                 if (oldChild.getName() != null && isTemplateElement(oldChild)) {
-                    templateNames.add(oldChild.getName());
+                    keptNames.add(canonicalName(oldChild.getName()));
                 }
             }
 
             final XppDomElement config = new XppDomElement("parameters");
             for (DomElement child : uiConfig.getChildren()) {
-                if (!templateNames.contains(child.getName())) {
+                if (!keptNames.contains(canonicalName(child.getName()))) {
                     config.addChild(copyOf(child));
                 }
             }
@@ -307,8 +334,9 @@ public class GraphNode {
                 if (name == null) {
                     continue;
                 }
-                if (templateNames.contains(name) ||
-                        (!knownParameterNames.contains(name) && config.getChild(name) == null)) {
+                final boolean kept = keptNames.contains(canonicalName(name));
+                final boolean unknown = !knownParameterNames.contains(name) && config.getChild(name) == null;
+                if ((kept && config.getChild(name) == null) || unknown) {
                     config.addChild(copyOf(oldChild));
                 }
             }
@@ -547,25 +575,44 @@ public class GraphNode {
     }
 
     /**
-     * Inserts newID as a source directly before the first reference to existingID (appends if there is none).
+     * Replaces the source existingID by the given sources at the same position. The first replacement keeps the
+     * name of the replaced source (e.g. "sourceProduct", so single-input operators still find their source);
+     * further ones get unique names.
      */
-    void insertOperatorSourceBefore(final String existingID, final String newID) {
-        if (!canConnect() || isSource(newID)) {
-            return;
-        }
+    void substituteOperatorSource(final String existingID, final List<String> newIDs) {
         final NodeSource[] sources = node.getSources();
-        final NodeSource newSource = new NodeSource(createUniqueSourceName(), newID);
-        final List<NodeSource> newSources = new ArrayList<>(sources.length + 1);
-        boolean inserted = false;
+        final List<NodeSource> newSources = new ArrayList<>(sources.length + newIDs.size());
+        final Set<String> names = new HashSet<>();
         for (NodeSource ns : sources) {
-            if (!inserted && ns.getSourceNodeId().equalsIgnoreCase(existingID)) {
-                newSources.add(newSource);
-                inserted = true;
-            }
-            newSources.add(ns);
+            names.add(ns.getName());
         }
-        if (!inserted) {
-            newSources.add(newSource);
+        boolean replaced = false;
+        for (NodeSource ns : sources) {
+            if (!replaced && ns.getSourceNodeId().equalsIgnoreCase(existingID)) {
+                replaced = true;
+                boolean first = true;
+                for (String id : newIDs) {
+                    if (isSource(id)) {
+                        continue;
+                    }
+                    String name = ns.getName();
+                    if (!first) {
+                        int cnt = 1;
+                        while (names.contains("sourceProduct." + cnt)) {
+                            ++cnt;
+                        }
+                        name = "sourceProduct." + cnt;
+                    }
+                    names.add(name);
+                    newSources.add(new NodeSource(name, id));
+                    first = false;
+                }
+            } else if (!ns.getSourceNodeId().equalsIgnoreCase(existingID)) {
+                newSources.add(ns);
+            }
+        }
+        if (!replaced) {
+            return;
         }
         for (NodeSource ns : sources) {
             node.removeSource(ns);

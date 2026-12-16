@@ -30,6 +30,7 @@ import org.esa.snap.engine_utilities.util.ResourceUtils;
 import org.esa.snap.graphbuilder.rcp.dialogs.support.*;
 import org.esa.snap.graphbuilder.rcp.progress.LabelBarProgressMonitor;
 import org.esa.snap.rcp.SnapApp;
+import org.esa.snap.rcp.util.Dialogs;
 import org.esa.snap.remote.execution.operator.RemoteExecutionDialog;
 import org.esa.snap.ui.AppContext;
 import org.esa.snap.ui.FileChooserFactory;
@@ -73,6 +74,10 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
     private boolean replaceWritersWithUniqueTargetProduct;
     private volatile boolean isProcessing;
     private JCheckBox skipExistingCheckBox;
+    // target folder set by code (wizards); the batch I/O panel has no target folder selector
+    private File explicitTargetFolder = null;
+    // outputs of the last run (processed or skipped because they exist), reported to listeners
+    private File[] lastRunTargets = new File[0];
     // the file list the current clones were made for; cloning is skipped while it does not change
     private List<File> clonedFileList = null;
 
@@ -234,7 +239,7 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         skipExistingTargetFiles = skipExistingCheckBox.isSelected();
         // writers are only redirected when the panel defines a target folder; otherwise the Write tab names the
         // target of each product from its source product
-        replaceWritersWithUniqueTargetProduct = productSetPanel.getTargetFolder() != null;
+        replaceWritersWithUniqueTargetProduct = getTargetFolder() != null;
 
         try {
             doProcessing();
@@ -266,7 +271,8 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
 
     private void notifyMSG(final BatchProcessListener.BatchMSG msg) {
         for (final BatchProcessListener listener : listenerList) {
-            listener.notifyMSG(msg, productSetPanel.getFileList(), getAllBatchProcessedTargetProducts());
+            listener.notifyMSG(msg, productSetPanel.getFileList(),
+                               msg == BatchProcessListener.BatchMSG.DONE ? lastRunTargets : getAllBatchProcessedTargetProducts());
         }
     }
 
@@ -282,8 +288,21 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         productSetPanel.setProductFileList(productFileList);
     }
 
+    /**
+     * Sets the folder the products are written to (each named after its input). Without it, the Write tab names
+     * the target of each product.
+     */
     public void setTargetFolder(final File path) {
+        explicitTargetFolder = path;
         productSetPanel.setTargetFolder(path);
+    }
+
+    /**
+     * @return the target folder of the I/O panel or the one set with {@link #setTargetFolder}, or null
+     */
+    protected File getTargetFolder() {
+        final File panelFolder = productSetPanel.getTargetFolder();
+        return panelFolder != null ? panelFolder : explicitTargetFolder;
     }
 
     public void loadGraph() {
@@ -296,6 +315,10 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
     }
 
     public void loadGraph(final File file) {
+        if (isProcessing) {
+            showErrorDialog("A graph cannot be loaded while processing");
+            return;
+        }
         try {
             graphFile = file;
 
@@ -337,6 +360,16 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         super.onClose();
     }
 
+    /**
+     * Cancels a running batch and releases the graph contexts without asking (used by wizards being closed).
+     */
+    public void cancelAndRelease() {
+        cancelProcessing();
+        if (!isProcessing) {
+            disposeGraphContexts();
+        }
+    }
+
     private void disposeGraphContexts() {
         for (GraphExecuter gex : graphExecutorList) {
             try {
@@ -371,6 +404,9 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
 
             isProcessing = true;
             setEditingEnabled(false);
+            for (final BatchProcessListener listener : listenerList) {
+                listener.notifyMSG(BatchProcessListener.BatchMSG.STARTED, "Processing started");
+            }
             final SwingWorker<List<File>, String> processThread =
                     new ProcessThread(progBarMonitor, productSetPanel.getFileList());
             processThread.execute();
@@ -400,7 +436,27 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         getButton(ID_APPLY).setEnabled(enabled);
         getButton(ID_YES).setEnabled(enabled);
         for (int i = 1; i < tabbedPane.getTabCount(); i++) {
-            tabbedPane.getComponentAt(i).setEnabled(enabled);
+            setEnabledRecursive(tabbedPane.getComponentAt(i), enabled);
+        }
+        if (getJDialog().getJMenuBar() != null) {
+            for (int i = 0; i < getJDialog().getJMenuBar().getMenuCount(); i++) {
+                final JMenu menu = getJDialog().getJMenuBar().getMenu(i);
+                if (menu != null) {
+                    menu.setEnabled(enabled);
+                }
+            }
+        }
+    }
+
+    /**
+     * Enables or disables a component and all its children (setEnabled alone does not reach the fields of a tab).
+     */
+    public static void setEnabledRecursive(final Component c, final boolean enabled) {
+        c.setEnabled(enabled);
+        if (c instanceof Container) {
+            for (Component child : ((Container) c).getComponents()) {
+                setEnabledRecursive(child, enabled);
+            }
         }
     }
 
@@ -522,8 +578,9 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
             // readers are set per product; writers keep their UI (directory, format, per-product name) unless the
             // panel defines the target folder
             if (n.getNode().getOperatorName().equals("Read")
-                    || (productSetPanel.getTargetFolder() != null && n.getNode().getOperatorName().equals("Write"))
+                    || (getTargetFolder() != null && n.getNode().getOperatorName().equals("Write"))
                     || n.getNode().getOperatorName().equals("ProductSet-Reader")) {
+                n.getOperatorUI().dispose();    // e.g. the Read UI's product selector listener
                 n.setOperatorUI(null);
                 continue;
             }
@@ -544,7 +601,7 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
     }
 
     protected void assignParameters() {
-        final File targetFolder = productSetPanel.getTargetFolder();
+        final File targetFolder = getTargetFolder();
         if (targetFolder != null && !targetFolder.exists()) {
             if (!targetFolder.mkdirs()) {
                 final String msg = "Unable to create folders in " + targetFolder;
@@ -580,7 +637,8 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
             graphEx.setOperatorParam(readNode.getID(), "file", readPath.getAbsolutePath());
         }
 
-        if (replaceWritersWithUniqueTargetProduct) {
+        // a target computed for this input (target folder, or by a subclass) always replaces the graph's target
+        if (writePath != null || replaceWritersWithUniqueTargetProduct) {
             final GraphNode[] writeNodes = graphEx.getGraphNodeList().findAllGraphNodeByOperator("Write");
             for (GraphNode writeNode : writeNodes) {
                 if (format != null) {
@@ -637,7 +695,7 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
 
         void notifyMSG(final BatchMSG msg, final String text);
 
-        enum BatchMSG {DONE, UPDATE, CLOSE}
+        enum BatchMSG {DONE, UPDATE, CLOSE, STARTED}
     }
 
     private class ProcessThread extends SwingWorker<List<File>, String> {
@@ -647,6 +705,8 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         private final File[] fileList;
         private final ProcessTimeMonitor timeMonitor = new ProcessTimeMonitor();
         private final List<File> processedTargets = new ArrayList<>();
+        private final List<File> availableTargets = new ArrayList<>();
+        private final List<File> partialTargets = new ArrayList<>();
         private final List<Product> openedProducts = new ArrayList<>();
         private volatile boolean cancelled = false;
         private volatile long duration = 0;
@@ -658,7 +718,7 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
         }
 
         private String nameOf(final int graphIndex) {
-            return graphIndex < fileList.length ? fileList[graphIndex].getName() : ("graph " + (graphIndex + 1));
+            return getInputName(graphIndex, fileList);
         }
 
         @Override
@@ -680,7 +740,8 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
                     final String statusText = nOfm + nameOf(graphIndex);
 
                     try {
-                        if (!graphEx.initGraph()) {
+                        // the operator UIs (shared by all graphs) are updated during initialisation: on the EDT
+                        if (!initGraphOnEDT(graphEx)) {
                             throw new GraphException("Graph is incomplete");
                         }
 
@@ -689,6 +750,7 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
                         if (collision != null) {
                             errMsgs.add(nameOf(graphIndex) + " -> " + collision);
                         } else if (shouldSkip(graphEx)) {
+                            availableTargets.addAll(graphEx.getProductsToOpenInDAT());
                             publish("Skipping " + statusText);
                             notifyLater(statusText);
                         } else {
@@ -699,11 +761,14 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
                                     graphEx.executeGraph(SubProgressMonitor.create(pm, 1));
                             if (status == GraphExecuter.ExecutionStatus.CANCELLED) {
                                 cancelled = true;
+                                // the output written so far is incomplete; it is reported, not removed
+                                partialTargets.addAll(graphEx.getProductsToOpenInDAT());
                             } else {
                                 processedTargets.addAll(graphEx.getProductsToOpenInDAT());
+                                availableTargets.addAll(graphEx.getProductsToOpenInDAT());
                             }
                         }
-                    } catch (Exception | OutOfMemoryError | StackOverflowError e) {
+                    } catch (Exception | OutOfMemoryError | StackOverflowError | LinkageError e) {
                         SystemUtils.LOG.log(Level.SEVERE, "Batch processing of " + nameOf(graphIndex) + " failed", e);
                         errMsgs.add(nameOf(graphIndex) + " -> " + GraphExecuter.messageOf(e));
                     } finally {
@@ -737,6 +802,9 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
                 if (openProcessedProducts && !cancelled) {
                     publish("Opening resulting products...");
                     for (File file : processedTargets) {
+                        if (pm.isCanceled()) {
+                            break;
+                        }
                         try {
                             final Product product = CommonReaders.readProduct(file);
                             if (product != null) {
@@ -778,8 +846,18 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
                 SystemUtils.LOG.log(Level.SEVERE, "Batch processing failed", cause);
                 statusLabel.setText("Processing failed: " + GraphExecuter.messageOf(cause));
                 showErrorDialog("Processing failed:\n" + GraphExecuter.messageOf(cause));
+                lastRunTargets = availableTargets.toArray(new File[0]);
                 notifyMSG(BatchProcessListener.BatchMSG.DONE);
                 return;
+            }
+            lastRunTargets = availableTargets.toArray(new File[0]);
+            if (!partialTargets.isEmpty()) {
+                final StringBuilder msg = new StringBuilder("Processing was cancelled. These outputs are incomplete " +
+                        "and should be deleted (\"Skip existing\" would treat them as done):\n");
+                for (File f : partialTargets) {
+                    msg.append(f.getPath()).append('\n');
+                }
+                Dialogs.showWarning(msg.toString());
             }
 
             if (cancelled) {
@@ -823,6 +901,30 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
             }
             return false;
         }
+    }
+
+    /**
+     * The name of the input of a graph, for messages. Subclasses whose graphs do not map one-to-one to the file
+     * list (e.g. a reference plus secondaries) override it.
+     */
+    protected String getInputName(final int graphIndex, final File[] fileList) {
+        return graphIndex < fileList.length ? fileList[graphIndex].getName() : ("graph " + (graphIndex + 1));
+    }
+
+    private static boolean initGraphOnEDT(final GraphExecuter graphEx) throws Exception {
+        final boolean[] result = new boolean[1];
+        final Exception[] error = new Exception[1];
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                result[0] = graphEx.initGraph();
+            } catch (Exception e) {
+                error[0] = e;
+            }
+        });
+        if (error[0] != null) {
+            throw error[0];
+        }
+        return result[0];
     }
 
     /**

@@ -114,6 +114,8 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
         }
 
         initUI();
+        // the window close button must not hide the dialog while processing continues: onClose decides
+        getJDialog().setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
     }
 
     @Override
@@ -263,8 +265,10 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
             progressBar.setValue(0);
 
             isProcessing = true;
+            graphEx.setLocked(true);
             setEditingEnabled(false);
             progBarMonitor.reset();
+            notifyMSG(ProcessingListener.MSG.STARTED, "Processing started");
             processThread = new ProcessThread(progBarMonitor);
             processThread.execute();
 
@@ -306,6 +310,19 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
             releaseResources();
         }
         super.onClose();
+    }
+
+    /**
+     * Cancels a running process and releases all resources without asking (used by containers such as wizards
+     * that are being closed).
+     */
+    public void cancelAndRelease() {
+        closed = true;
+        if (isProcessing) {
+            cancelProcessing();     // the process thread releases the resources when it ends
+        } else {
+            releaseResources();
+        }
     }
 
     private void releaseResources() {
@@ -439,17 +456,29 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
             showErrorDialog("A graph cannot be loaded while processing");
             return false;
         }
-        final Component[] oldTabs = tabbedPanel.getComponents();
-        final String[] oldTitles = new String[tabbedPanel.getTabCount()];
-        for (int i = 0; i < oldTitles.length; i++) {
+        // the tab components (getComponents() also returns the look-and-feel's scroll buttons)
+        final int tabCount = tabbedPanel.getTabCount();
+        final Component[] oldTabs = new Component[tabCount];
+        final String[] oldTitles = new String[tabCount];
+        final String[] oldTips = new String[tabCount];
+        for (int i = 0; i < tabCount; i++) {
+            oldTabs[i] = tabbedPanel.getComponentAt(i);
             oldTitles[i] = tabbedPanel.getTitleAt(i);
+            oldTips[i] = tabbedPanel.getToolTipTextAt(i);
         }
+        final GraphNode[] oldNodes = graphEx.getGraphNodes();
         boolean loaded = false;
         try {
             initGraphEnabled = false;
             tabbedPanel.removeAll();
             graphEx.loadGraph(fileStream, file, true, true);
             loaded = true;
+            // the UIs of the replaced graph release their resources
+            for (GraphNode n : oldNodes) {
+                if (n.getOperatorUI() != null) {
+                    n.getOperatorUI().dispose();
+                }
+            }
             if (allowGraphBuilding) {
                 graphPanel.showRightClickHelp(false);
                 refreshGraph();
@@ -458,8 +487,8 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
             SystemUtils.LOG.log(Level.WARNING, "Unable to load graph", e);
             // the executer keeps the previous graph on failure: restore its tabs
             tabbedPanel.removeAll();
-            for (int i = 0; i < oldTitles.length && i < oldTabs.length; i++) {
-                tabbedPanel.addTab(oldTitles[i], oldTabs[i]);
+            for (int i = 0; i < tabCount; i++) {
+                tabbedPanel.addTab(oldTitles[i], null, oldTabs[i], oldTips[i]);
             }
             showErrorDialog(e.getMessage());
         } finally {
@@ -760,9 +789,20 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
         @Override
         public void done() {
             isProcessing = false;
+            graphEx.setLocked(false);
             processThread = null;
             setEditingEnabled(true);
+            try {
+                finishRun();
+            } finally {
+                if (closed) {
+                    // the dialog was closed while processing: release what onClose could not
+                    releaseResources();
+                }
+            }
+        }
 
+        private void finishRun() {
             final GraphExecuter.ExecutionStatus status;
             try {
                 status = get();
@@ -842,7 +882,7 @@ public class GraphBuilderDialog extends ModelessDialog implements Observer, Grap
 
     public interface ProcessingListener {
 
-        enum MSG {DONE, UPDATE}
+        enum MSG {DONE, UPDATE, STARTED}
 
         void notifyMSG(final MSG msg, final File[] fileList);
 

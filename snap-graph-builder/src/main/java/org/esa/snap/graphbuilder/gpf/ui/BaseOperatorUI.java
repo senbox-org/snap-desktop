@@ -204,6 +204,9 @@ public abstract class BaseOperatorUI implements OperatorUI {
             final PropertyDescriptor descriptor = p.getDescriptor();
             final DomConverter domConverter = descriptor.getDomConverter();
             if (domConverter != null) {
+                if (p.getValue() == null) {
+                    continue;   // nothing to write (converters do not accept null)
+                }
                 try {
                     final DomElement childElement = parentElement.createChild(getElementName(p));
                     domConverter.convertValueToDom(p.getValue(), childElement);

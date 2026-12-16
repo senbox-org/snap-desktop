@@ -81,7 +81,7 @@ public abstract class AbstractMapPanel extends WizardPanel {
         this.add(worldMapUI.getWorlMapPane(), BorderLayout.CENTER);
 
         // reading the products is slow: done off the EDT, the boundaries are shown when ready
-        new SwingWorker<List<GeoPos[]>, Object>() {
+        boundaryWorker = new SwingWorker<List<GeoPos[]>, Object>() {
             @Override
             protected List<GeoPos[]> doInBackground() {
                 return getGeoBoundaries(productFileList);
@@ -89,18 +89,35 @@ public abstract class AbstractMapPanel extends WizardPanel {
 
             @Override
             protected void done() {
+                if (isCancelled()) {
+                    return;
+                }
                 try {
                     worldMapUI.setAdditionalGeoBoundaries(get());
                 } catch (Exception e) {
                     SystemUtils.LOG.log(Level.WARNING, "Unable to show the product boundaries", e);
                 }
             }
-        }.execute();
+        };
+        boundaryWorker.execute();
+    }
+
+    private SwingWorker<List<GeoPos[]>, Object> boundaryWorker;
+
+    @Override
+    public void dispose() {
+        if (boundaryWorker != null) {
+            boundaryWorker.cancel(false);     // stops reading further products
+        }
+        super.dispose();
     }
 
     private List<GeoPos[]> getGeoBoundaries(final File[] productFileList) {
         final List<GeoPos[]> geoBoundaryList = new ArrayList<>();
         for(File file : productFileList) {
+            if (boundaryWorker != null && boundaryWorker.isCancelled()) {
+                break;
+            }
             Product product = null;
             try {
                 product = CommonReaders.readProduct(file);

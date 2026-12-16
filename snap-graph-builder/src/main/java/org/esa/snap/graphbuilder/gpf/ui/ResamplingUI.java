@@ -103,6 +103,10 @@ public class ResamplingUI extends BaseOperatorUI {
     private BandResamplingPreset[] bandResamplingPresets;
     // per-band resampling of the graph, written back unchanged unless the advanced definition is used
     private Object loadedBandResamplings = null;
+    // bandResamplings is taken from the graph only once (later values in the map were written by this UI)
+    private boolean bandResamplingsCaptured = false;
+    // reference band of the graph that the current product does not have: reported, never substituted
+    private String missingReferenceBand = null;
     private static final String[] MANAGED_PARAMETERS = {"referenceBand", "referenceBandName", "targetWidth",
             "targetHeight", "targetResolution", "upsampling", "downsampling", "flagDownsampling",
             "upsamplingMethod", "downsamplingMethod", "flagDownsamplingMethod", "resampleOnPyramidLevels",
@@ -204,8 +208,14 @@ public class ResamplingUI extends BaseOperatorUI {
         if (downsamplingParam != null) downsamplingCombo.setSelectedItem(downsamplingParam);
         if (flagDownParam != null) flagDownsamplingCombo.setSelectedItem(flagDownParam);
         pyramidLevelCheckBox.setSelected(pyramidParam == null || pyramidParam);
-        if (loadedBandResamplings == null) {
+        if (!bandResamplingsCaptured) {
+            bandResamplingsCaptured = true;
             loadedBandResamplings = paramMap.get(BAND_RESAMPLINGS_PARAMETER_NAME);
+            if (loadedBandResamplings != null && advancedMethodCheckBox != null) {
+                advancedMethodCheckBox.setText("Advanced Method Definition by Band (the graph defines methods per band)");
+                advancedMethodCheckBox.setToolTipText("Per-band methods of the graph: " + loadedBandResamplings +
+                        ". Select and deselect to remove them.");
+            }
         }
 
 
@@ -220,6 +230,9 @@ public class ResamplingUI extends BaseOperatorUI {
     @Override
     public UIValidation validateParameters() {
         if (referenceBandButton.isSelected()) {
+            if (missingReferenceBand != null)
+                return new UIValidation(UIValidation.State.ERROR, "Reference band " + missingReferenceBand +
+                        " does not exist in the source product. Select a reference band.");
             if (referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem() == null && referenceBandParam == null)
                 return new UIValidation(UIValidation.State.ERROR, "Select a reference band");
         } else if (widthAndHeightButton.isSelected()) {
@@ -243,7 +256,9 @@ public class ResamplingUI extends BaseOperatorUI {
         }
         //if we use always target width and height because this way, there are no errors when changing sources (for example, the name of the band could not be found)
         if (referenceBandButton.isSelected() /*&& referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem() != null*/) {
-            if(referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem() != null) {
+            if (missingReferenceBand != null) {
+                referenceBandParam = missingReferenceBand;      // kept; validateParameters reports it
+            } else if(referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem() != null) {
                 referenceBandParam = referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem().toString();
             }
             paramMap.put("referenceBandName", referenceBandParam);
@@ -791,7 +806,10 @@ public class ResamplingUI extends BaseOperatorUI {
             referenceBandNameTargetHeightPanel.add(referenceBandTargetHeightLabel);
             add(referenceBandNameTargetWidthPanel);
             add(referenceBandNameTargetHeightPanel);
-            referenceBandNameBox.addActionListener(e -> updateReferenceBandName());
+            referenceBandNameBox.addActionListener(e -> {
+                missingReferenceBand = null;     // the user chose a band
+                updateReferenceBandName();
+            });
         }
 
         @Override
@@ -833,7 +851,11 @@ public class ResamplingUI extends BaseOperatorUI {
 
             referenceBandNameBox.setModel(new DefaultComboBoxModel<>(bandNames));
             referenceBandNameBox.setEditable(false);
+            missingReferenceBand = null;
             if(selected != null) {
+                if (product != null && !java.util.Arrays.asList(bandNames).contains(selected.toString())) {
+                    missingReferenceBand = selected.toString();
+                }
                 referenceBandNameBox.setSelectedItem(selected);
             }
             updateReferenceBandTargetWidthAndHeight();

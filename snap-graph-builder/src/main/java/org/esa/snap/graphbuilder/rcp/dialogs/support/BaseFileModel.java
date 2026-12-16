@@ -192,7 +192,7 @@ public abstract class BaseFileModel extends AbstractTableModel implements FileTa
                 return;
             }
             fileList.remove(index);
-            dataList.remove(index);
+            dataList.remove(index).removed = true;
             fireTableRowsDeleted(index, index);
             if (fileList.isEmpty()) {
                 addBlankFile();
@@ -268,6 +268,9 @@ public abstract class BaseFileModel extends AbstractTableModel implements FileTa
     public void clear() {
         runOnEDT(() -> {
             fileList.clear();
+            for (TableData data : dataList) {
+                data.removed = true;
+            }
             dataList.clear();
             fileList.add(BLANK_FILE);
             dataList.add(createFileStats(BLANK_FILE));
@@ -347,6 +350,8 @@ public abstract class BaseFileModel extends AbstractTableModel implements FileTa
         protected final File file;
         private final AtomicBoolean loading = new AtomicBoolean(false);
         private volatile boolean read = false;
+        // set when the row is removed: a queued read is skipped
+        private volatile boolean removed = false;
 
         public TableData(final File file) {
             this.file = file;
@@ -379,6 +384,10 @@ public abstract class BaseFileModel extends AbstractTableModel implements FileTa
                 return;
 
             DETAILS_READER.execute(() -> {
+                if (removed) {
+                    loading.set(false);
+                    return;
+                }
                 Product product = null;
                 boolean opened = false;
                 try {

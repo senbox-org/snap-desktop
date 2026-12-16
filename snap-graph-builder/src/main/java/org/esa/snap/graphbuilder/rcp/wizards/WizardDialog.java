@@ -52,6 +52,7 @@ import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import java.awt.BorderLayout;
 import java.awt.Container;
@@ -172,7 +173,19 @@ public class WizardDialog extends JDialog implements ActionListener {
         setTitle(createTitle());
         setHelpID(helpID);
 
-        super.setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+        // closing while a panel processes asks first; dispose() then cancels the panels' processing
+        super.setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+        addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override
+            public void windowClosing(java.awt.event.WindowEvent e) {
+                if (processing && JOptionPane.showConfirmDialog(WizardDialog.this,
+                        "Processing is still running. Cancel processing and close?", "Close",
+                        JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE) != JOptionPane.YES_OPTION) {
+                    return;
+                }
+                dispose();
+            }
+        });
         enableButtons();
     }
 

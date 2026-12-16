@@ -44,6 +44,7 @@ public class TargetUI extends BaseOperatorUI {
     private static final String defaultFileName = "target";
     private String sourceProductName;
     private AppContext appContext;
+    private File initialProductDir;
 
     @Override
     public JComponent CreateOpTab(String operatorName, Map<String, Object> parameterMap, AppContext appContext) {
@@ -67,6 +68,7 @@ public class TargetUI extends BaseOperatorUI {
             saveDir = new File(savePath);
         }
         targetProductSelector.getModel().setProductDir(saveDir);
+        initialProductDir = saveDir;
 
         initParameters();
 
@@ -95,8 +97,12 @@ public class TargetUI extends BaseOperatorUI {
      * of the name ("subset_1.5km.dim" gives "subset_1.5km").
      */
     static String getProductName(final String fileName, final String formatName) {
-        final List<String> extensions = new ArrayList<>(Arrays.asList(".dim", ".tif", ".tiff", ".nc", ".h5", ".hdr",
-                ".img", ".zarr", ".zip", ".json", ".csv", ".kmz", ".jp2"));
+        // only the extensions of the output format are removed ("x.nc" written as BEAM-DIMAP keeps its name);
+        // without a known format, the usual product extensions
+        final List<String> extensions = new ArrayList<>();
+        if (formatName == null || !ProductIOPlugInManager.getInstance().getWriterPlugIns(formatName).hasNext()) {
+            extensions.addAll(Arrays.asList(".dim", ".tif", ".tiff", ".nc", ".h5", ".hdr", ".img", ".zarr", ".zip"));
+        }
         if (formatName != null) {
             final Iterator<ProductWriterPlugIn> it = ProductIOPlugInManager.getInstance().getWriterPlugIns(formatName);
             while (it.hasNext()) {
@@ -146,7 +152,7 @@ public class TargetUI extends BaseOperatorUI {
         final String productName = targetProductSelector.getModel().getProductName();
         if (productName == null || productName.trim().isEmpty())
             return new UIValidation(UIValidation.State.ERROR, "Target product name not specified");
-        if (!productName.equals(OperatorUIUtils.toValidFileName(productName)))
+        if (!productName.trim().equals(OperatorUIUtils.toValidFileName(productName)))
             return new UIValidation(UIValidation.State.ERROR, "Target product name contains characters not allowed in file names: " + productName);
         final File dir = targetProductSelector.getModel().getProductDir();
         if (dir == null)
@@ -174,7 +180,8 @@ public class TargetUI extends BaseOperatorUI {
             paramMap.put("formatName", targetProductSelector.getModel().getFormatName());
 
             final File dir = targetProductSelector.getModel().getProductDir();
-            if (dir != null && SnapApp.getDefault() != null) {
+            // remember a directory the user chose, not the one of every loaded graph
+            if (dir != null && !dir.equals(initialProductDir) && SnapApp.getDefault() != null) {
                 SnapApp.getDefault().getPreferences().put(SaveProductAsAction.PREFERENCES_KEY_LAST_PRODUCT_DIR, dir.getAbsolutePath());
             }
         }

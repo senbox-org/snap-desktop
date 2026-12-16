@@ -34,6 +34,7 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
 import javax.swing.JTabbedPane;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.event.ChangeEvent;
 import javax.swing.event.ChangeListener;
@@ -124,6 +125,9 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
 
     @Override
     public int show() {
+        if (isProcessing) {
+            return super.show();    // re-shown while processing: the running graphs must not be replaced
+        }
         ioPanel.initProducts();
         setContent(mainPanel);
         initGraphs();
@@ -190,7 +194,7 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
             progBarMonitor.reset();
 
             isProcessing = true;
-            getButton(ID_APPLY).setEnabled(false);
+            setEditingEnabled(false);
             final SwingWorker<GraphExecuter.ExecutionStatus, String> processThread = new ProcessThread(progBarMonitor);
             processThread.execute();
 
@@ -205,6 +209,13 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
 
     public void notifyProgressDone() {
         progressPanel.setVisible(false);
+    }
+
+    private void setEditingEnabled(final boolean enabled) {
+        getButton(ID_APPLY).setEnabled(enabled);
+        for (int i = 0; i < tabbedPane.getTabCount(); i++) {
+            BatchGraphDialog.setEnabledRecursive(tabbedPane.getComponentAt(i), enabled);
+        }
     }
 
     private void cancelProcessing() {
@@ -351,7 +362,20 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
                         publish("Processing " + graphEx.getGraphDescription());
 
                     try {
-                        if (!graphEx.initGraph()) {
+                        // the operator UIs are updated during initialisation: on the EDT
+                        final boolean[] complete = new boolean[1];
+                        final Exception[] error = new Exception[1];
+                        SwingUtilities.invokeAndWait(() -> {
+                            try {
+                                complete[0] = graphEx.initGraph();
+                            } catch (Exception e) {
+                                error[0] = e;
+                            }
+                        });
+                        if (error[0] != null) {
+                            throw error[0];
+                        }
+                        if (!complete[0]) {
                             throw new GraphException("Graph is incomplete");
                         }
                         if (graphEx.executeGraph(SubProgressMonitor.create(pm, 100)) == GraphExecuter.ExecutionStatus.CANCELLED) {
@@ -377,7 +401,7 @@ public abstract class MultiGraphDialog extends ModelessDialog implements LabelBa
         @Override
         public void done() {
             isProcessing = false;
-            getButton(ID_APPLY).setEnabled(true);
+            setEditingEnabled(true);
             try {
                 final GraphExecuter.ExecutionStatus status = get();
                 if (status == GraphExecuter.ExecutionStatus.CANCELLED) {

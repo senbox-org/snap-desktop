@@ -155,9 +155,23 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
         return fileListPanel;
     }
 
+    private boolean editable = true;
+
     protected void updateComponents() {
 
         final int rowCount = getFileCount();
+        if (!editable) {
+            // locked (e.g. while processing): table events must not re-enable the buttons
+            if (buttonPanel != null) {
+                for (Component c : buttonPanel.getComponents()) {
+                    if (c != countLabel) {
+                        c.setEnabled(false);
+                    }
+                }
+            }
+            countLabel.setText(rowCount == 1 ? rowCount + " Product" : rowCount + " Products");
+            return;
+        }
 
         final boolean enableButtons = (rowCount > 0);
         if (removeButton != null)
@@ -355,6 +369,7 @@ public class ProductSetPanel extends JPanel implements TableModelListener {
      * Enables or disables all editing of the list (e.g. while it is being processed).
      */
     public void setEditable(final boolean editable) {
+        this.editable = editable;
         productSetTable.setEnabled(editable);
         if (buttonPanel != null) {
             for (Component c : buttonPanel.getComponents()) {

@@ -292,6 +292,9 @@ public class QuantizationUI extends BaseOperatorUI {
 		 * @return true if the intervals are valid, false if not.
 		 */
 		public boolean validateIntervals() {
+			if (intervalsTable.isEditing() && intervalsTable.getCellEditor() != null) {
+				intervalsTable.getCellEditor().stopCellEditing();	// the cell being edited counts
+			}
 			if (intervalsTable.getRowCount() == 0) {
 				lastErrorMessage = "At least one interval is required";
 				return false;

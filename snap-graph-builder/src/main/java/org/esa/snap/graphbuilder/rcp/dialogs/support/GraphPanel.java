@@ -468,8 +468,13 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
                 if (graphEx.getGraphNodeList().wouldCreateCycle(target, source)) {
                     Toolkit.getDefaultToolkit().beep();
                 } else {
+                    final int before = target.getNode().getSources().length;
                     target.connectOperatorSource(source.getID());
-                    connected = true;
+                    // readers accept no sources: only a real new connection re-initialises the graph
+                    connected = target.getNode().getSources().length > before;
+                    if (!connected) {
+                        Toolkit.getDefaultToolkit().beep();
+                    }
                 }
             }
         }
