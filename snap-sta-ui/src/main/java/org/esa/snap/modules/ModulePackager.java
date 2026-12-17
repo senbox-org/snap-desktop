@@ -15,6 +15,7 @@
  */
 package org.esa.snap.modules;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import org.esa.snap.core.gpf.descriptor.OSFamily;
 import org.esa.snap.core.gpf.descriptor.ToolAdapterOperatorDescriptor;
 import org.esa.snap.core.gpf.descriptor.dependency.Bundle;
@@ -260,7 +261,7 @@ public final class ModulePackager {
         JarFile jar = new JarFile(jarFile);
         Enumeration enumEntries = jar.entries();
         if (unpackFolder == null) {
-            unpackFolder = new File(modulesPath, jarFile.getName().replace(".jar", ""));
+            unpackFolder = ArchivePathValidator.resolveChild(modulesPath.toPath(), jarFile.getName().replace(".jar", "")).toFile();
         }
         if (!unpackFolder.exists()) {
             Files.createDirectories(unpackFolder.toPath());
@@ -268,7 +269,7 @@ public final class ModulePackager {
         Attributes attributes = jar.getManifest().getMainAttributes();
         if (attributes.containsKey(ATTR_MODULE_IMPLEMENTATION)) {
             String version = attributes.getValue(ATTR_MODULE_IMPLEMENTATION);
-            File versionFile = new File(unpackFolder, "version.txt");
+            File versionFile = ArchivePathValidator.resolveChild(unpackFolder.toPath(), "version.txt").toFile();
             try (FileOutputStream fos = new FileOutputStream(versionFile)) {
                 fos.write(version.getBytes());
                 fos.close();
@@ -276,10 +277,7 @@ public final class ModulePackager {
         }
         while (enumEntries.hasMoreElements()) {
             JarEntry file = (JarEntry) enumEntries.nextElement();
-            File f = new File(unpackFolder, file.getName());
-            if (!f.toPath().normalize().startsWith(unpackFolder.toPath().normalize())) {
-                throw new IOException("Bad zip entry");
-            }
+            File f = ArchivePathValidator.resolve(unpackFolder.toPath(), file.getName()).toFile();
             if (file.isDirectory()) {
                 Files.createDirectories(f.toPath());
                 continue;

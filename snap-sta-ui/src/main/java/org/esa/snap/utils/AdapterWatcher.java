@@ -17,6 +17,7 @@
  */
 package org.esa.snap.utils;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import org.esa.snap.core.gpf.OperatorException;
 import org.esa.snap.core.gpf.descriptor.ToolAdapterOperatorDescriptor;
 import org.esa.snap.core.gpf.operators.tooladapter.ToolAdapterIO;
@@ -247,9 +248,9 @@ public enum AdapterWatcher {
         } catch (IOException ignored) {
         }
         if (aliasOrName != null) {
-            jarAliases.put(jarFile, aliasOrName);
-            destination = ToolAdapterIO.getAdaptersPath().resolve(aliasOrName);
             try {
+                destination = ArchivePathValidator.resolveChild(ToolAdapterIO.getAdaptersPath(), aliasOrName);
+                jarAliases.put(jarFile, aliasOrName);
                 if (!Files.exists(destination)) {
                     ModulePackager.unpackAdapterJar(jarFile.toFile(), destination.toFile());
                 } else {
