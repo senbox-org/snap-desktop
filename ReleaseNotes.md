@@ -4,6 +4,20 @@ Release Notes - Sentinel Application Platform
 # New in SNAP 14.0.3
     [SNAP-4367] Ensure correct initialisation of validPixelExpression
     [SNAP-233] Selection in World Map and Product Explorer is different
+    [SNAP-4378] Fix slant range metadata when subsetting flipped SAR products
+    [SNAP-4385] Fix error when subsetting products with band-specific tie-point grids
+    [SNAP-4401] Integrate Binning updates suggested by PML
+    [SNAP-4381] Implement persistence of NASA bow-tie GeoCoding for NetCDF export
+    [SNAP-4376] GeocodingFactory shall check for sub-pixel accuracy
+    [SNAP-4367] Ensure correct initialisation of validPixelExpression
+    [SNAP-4221] GeoTIFF readers fail to handle a no-data value of -inf
+    [SNAP-233] Selection in World Map and Product Explorer is different
+    [SNAP-4391] Report errors from processing threads, fix memory leaks and speed up DEM access
+    [SNAP-4390] Faster terrain correction to map projections
+    [SNAP-4395] Faster resampling and DEM access; fix land cover tile cache
+    [SNAP-4263] Faster SNAP Desktop startup
+    [SNAP-4380] WorldWind: full-resolution product images, new base maps, offline mode and terrain from local DEMs
+    [SNAP-4380] WorldWind: open KML/KMZ, shapefile, GeoJSON and WMS layers; measure tool, terrain profile and product tour
 
 # New in SNAP 14.0.1
     [SNAP-4252] Mask overlays not displayed
