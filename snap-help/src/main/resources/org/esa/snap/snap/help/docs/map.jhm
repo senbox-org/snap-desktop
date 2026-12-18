@@ -103,6 +103,7 @@
     <mapID target="expressionEditor" url="desktop/ExpressionEditor.html"/>
     <mapID target="rgbImageProfile" url="desktop/RGBImageProfile.html"/>
     <mapID target="bandArithmetic" url="desktop/BandMaths.html"/>
+    <mapID target="bandMathVectors" url="desktop/BandMathVectors.html"/>
     <mapID target="vectorDataManagement" url="desktop/VectorDataManagement.html"/>
     <mapID target="bandGroupsEditor" url="desktop/BandGroupEditor.html"/>
 
