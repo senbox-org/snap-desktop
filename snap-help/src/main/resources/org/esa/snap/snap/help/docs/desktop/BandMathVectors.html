@@ -1,0 +1,84 @@
+<!--
+  ~ Copyright (C) 2026 Brockmann Consult GmbH (info@brockmann-consult.de)
+  ~
+  ~ This program is free software; you can redistribute it and/or modify it
+  ~ under the terms of the GNU General Public License as published by the Free
+  ~ Software Foundation; either version 3 of the License, or (at your option)
+  ~ any later version.
+  ~
+  ~ This program is distributed in the hope that it will be useful, but WITHOUT
+  ~ ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+  ~ FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+  ~ more details.
+  ~
+  ~ You should have received a copy of the GNU General Public License along
+  ~ with this program; if not, see http://www.gnu.org/licenses/
+  -->
+
+<html>
+<head>
+    <title>Sentinel Toolbox Help - Band Math Vectors</title>
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+    <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+    <table class="header">
+        <tr class="header">
+            <td class="header">&nbsp; Band Math Vectors</td>
+            <td class="header" align="right">
+                <a href="../general/overview/SnapOverview.html">
+                    <img src="../images/snap_header.jpg" border="0" alt="SNAP overview">
+                </a>
+            </td>
+        </tr>
+    </table>
+
+    <p>
+        The <b>Band Math Vectors</b> dialog lets you create and manage named vectors. Each vector
+        contains an ordered list of components, such as bands. Open the dialog using
+        <b>Raster &gt; Band Math Vectors</b>. No product needs to be open: vectors are saved for the
+        current user and can be used with different products.
+    </p>
+
+    <p align="center">
+        <img src="images/BandMathVectors.png" alt="Band Math Vectors dialog with Sentinel-2 vegetation indices">
+    </p>
+
+    <h4>Creating and editing vectors</h4>
+    <ol>
+        <li>Click <b>New</b> and enter a unique name.</li>
+        <li>Click <b>Add</b> for each component and enter its value in the new row.</li>
+        <li>Use <b>Up</b> and <b>Down</b> to set the component order, or <b>Remove</b> to remove a row.</li>
+        <li>Click <b>Save</b>. A name and at least one component are required; no component may be empty.</li>
+    </ol>
+    <p>
+        Select a saved vector on the left to edit or rename it, then click <b>Save</b> again.
+        <b>Delete</b> removes the selected vector after confirmation.
+    </p>
+
+    <h4>Vector components</h4>
+    <p>
+        A component can refer to a band, tie-point grid, mask or flag, or be a constant.
+        Components can also contain scalar <a href="BandMaths.html">band maths expressions</a>
+        with operators and supported functions. For example:
+    </p>
+    <ul>
+        <li><code>B4</code> &mdash; a band reference</li>
+        <li><code>2.5</code> &mdash; a constant</li>
+        <li><code>sqrt(B8)</code> &mdash; an expression using a function</li>
+        <li><code>(B8 - B4) / (B8 + B4)</code> &mdash; an expression calculating an index</li>
+        <li><code>B8 &gt; 0.2</code> &mdash; a boolean expression</li>
+    </ul>
+    <p>
+        Use single quotes for names containing spaces, for example <code>'blue band'</code>.
+        A component cannot itself be a vector or contain an assignment. The dialog does not require
+        the referenced bands to exist when saving; expressions and product-specific references are
+        checked when the vector is used.
+    </p>
+
+    <h4>Using a saved vector</h4>
+    <p>
+        --- TBD ---
+    </p>
+</body>
+</html>
