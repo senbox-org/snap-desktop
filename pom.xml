@@ -24,6 +24,11 @@
         <sonar.java.binaries>**/classes</sonar.java.binaries>
         <sonar.exclusions>*/src</sonar.exclusions>
         <jvm.version>21</jvm.version>
+        <!-- snap-engine's Surefire configuration includes ${argLine}. Resolve JaCoCo after prepare-agent. -->
+        <jacocoArgLine/>
+        <testAgent/>
+        <argLine>@{jacocoArgLine} ${testAgent}</argLine>
+        <mockito.agent>"-javaagent:${settings.localRepository}/org/mockito/mockito-core/${mockito.version}/mockito-core-${mockito.version}.jar"</mockito.agent>
     </properties>
 
     <modules>
@@ -253,6 +258,18 @@
 
     <build>
         <plugins>
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>prepare-agent</id>
+                        <configuration>
+                            <propertyName>jacocoArgLine</propertyName>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <artifactId>maven-javadoc-plugin</artifactId>
                 <configuration>

@@ -14,6 +14,10 @@
 
     <packaging>nbm</packaging>
 
+    <properties>
+        <testAgent>${mockito.agent}</testAgent>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.esa.snap</groupId>

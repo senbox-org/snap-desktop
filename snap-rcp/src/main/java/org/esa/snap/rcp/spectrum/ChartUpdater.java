@@ -1,6 +1,5 @@
 package org.esa.snap.rcp.spectrum;
 
-import com.bc.ceres.glayer.support.ImageLayer;
 import com.bc.ceres.multilevel.MultiLevelModel;
 import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.GeoCoding;
@@ -11,7 +10,6 @@ import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.RasterDataNode;
 import org.esa.snap.core.image.ImageManager;
 import org.esa.snap.core.util.ProductUtils;
-import org.esa.snap.rcp.placemark.PlacemarkUtils;
 import org.esa.snap.ui.product.spectrum.DisplayableSpectrum;
 import org.jfree.chart.JFreeChart;
 import org.jfree.chart.axis.ValueAxis;
@@ -42,7 +40,7 @@ class ChartUpdater {
     private final static int range_axis_index = 1;
     private final static double relativePlotInset = 0.05;
 
-    private final SpectrumTopComponent spectrumTopComponent;
+    private final ChartUpdaterContext context;
     private final Map<Placemark, Map<Band, Double>> pinToEnergies;
     private boolean showsValidCursorSpectra;
     private boolean pixelPosInRasterBounds;
@@ -69,8 +67,8 @@ class ChartUpdater {
         COMPATIBLE, INSIDE_INTERSECTION, OUTSIDE_INTERSECTION
     }
 
-    ChartUpdater(SpectrumTopComponent spectrumTopComponent) {
-        this.spectrumTopComponent = spectrumTopComponent;
+    ChartUpdater(ChartUpdaterContext context) {
+        this.context = context;
         pinToEnergies = new HashMap<>();
         plotBounds = new Range[2];
         invalidatePlotBounds();
@@ -94,23 +92,21 @@ class ChartUpdater {
         rasterPixelY = pixelY;
         rasterLevel = level;
         this.pixelPosInRasterBounds = pixelPosInRasterBounds;
-        final AffineTransform i2m = spectrumTopComponent.getCurrentView().getBaseImageLayer().getImageToModelTransform(level);
+        final AffineTransform i2m = context.getImageToModelTransform(level);
         final Point2D modelPos = i2m.transform(new Point2D.Double(pixelX + 0.5, pixelY + 0.5), null);
         cursorPosition = new SamplePosition(modelPos, pixelPosInRasterBounds ? getGeoPos(modelPos) : null);
     }
 
     private GeoPos getGeoPos(Point2D modelPos) {
-        final var view = spectrumTopComponent.getCurrentView();
-        if (view == null || modelPos == null) {
+        if (modelPos == null || !context.hasCurrentView()) {
             return null;
         }
-        final RasterDataNode raster = view.getRaster();
-        final GeoCoding coding = raster.getGeoCoding();
+        final GeoCoding coding = context.getGeoCoding();
         if (coding == null || !coding.canGetGeoPos()) {
             return null;
         }
         final PixelPos pos = new PixelPos();
-        raster.getMultiLevelModel().getModelToImageTransform(0).transform(modelPos, pos);
+        context.getModelToImageTransform(0).transform(modelPos, pos);
         return pos.isValid() ? coding.getGeoPos(pos, null) : null;
     }
 
@@ -124,15 +120,15 @@ class ChartUpdater {
 
     void updateChart(JFreeChart chart, List<DisplayableSpectrum> spectra) {
         final XYPlot plot = chart.getXYPlot();
-        if (!spectrumTopComponent.getChartHandler().isAutomaticDomainAdjustmentSet() && !spectrumTopComponent.isDomainAxisAdjustmentIsFrozen()) {
-            spectrumTopComponent.setCodeInducedAxisChange(true);
+        if (!plot.getDomainAxis().isAutoRange() && !context.isDomainAxisAdjustmentIsFrozen()) {
+            context.setCodeInducedAxisChange(true);
             updatePlotBounds(dataset.getDomainBounds(true), plot.getDomainAxis(), domain_axis_index);
-            spectrumTopComponent.setCodeInducedAxisChange(false);
+            context.setCodeInducedAxisChange(false);
         }
-        if (!spectrumTopComponent.getChartHandler().isAutomaticRangeAdjustmentSet() && !spectrumTopComponent.isRangeAxisAdjustmentIsFrozen()) {
-            spectrumTopComponent.setCodeInducedAxisChange(true);
+        if (!plot.getRangeAxis().isAutoRange() && !context.isRangeAxisAdjustmentIsFrozen()) {
+            context.setCodeInducedAxisChange(true);
             updatePlotBounds(dataset.getRangeBounds(true), plot.getRangeAxis(), range_axis_index);
-            spectrumTopComponent.setCodeInducedAxisChange(false);
+            context.setCodeInducedAxisChange(false);
         }
         plot.setDataset(dataset);
         setPlotUnit(spectra, plot);
@@ -151,9 +147,9 @@ class ChartUpdater {
                 }
             }
         }
-        spectrumTopComponent.setCodeInducedAxisChange(true);
+        context.setCodeInducedAxisChange(true);
         plot.getRangeAxis().setLabel(unitToBeDisplayed);
-        spectrumTopComponent.setCodeInducedAxisChange(false);
+        context.setCodeInducedAxisChange(false);
     }
 
     private void updatePlotBounds(Range newBounds, ValueAxis axis, int index) {
@@ -189,8 +185,8 @@ class ChartUpdater {
 
     private void fillDatasetWithCursorSeries(List<DisplayableSpectrum> spectra, XYSeriesCollection dataset, JFreeChart chart) {
         showsValidCursorSpectra = false;
-        if (cursorPosition == null || !pixelPosInRasterBounds || !spectrumTopComponent.isShowingCursorSpectrum()
-                || spectrumTopComponent.getCurrentView() == null) {
+        if (cursorPosition == null || !pixelPosInRasterBounds || !context.isShowingCursorSpectrum()
+                || !context.hasCurrentView()) {
             return;
         }
 
@@ -217,7 +213,7 @@ class ChartUpdater {
     }
 
     private ProductCoverage determineProductCoverage(Product product, GeoPos geoPos) {
-        final Geometry intersection = spectrumTopComponent.getProductIntersection(product);
+        final Geometry intersection = context.getProductIntersection(product);
         if (intersection == null) {
             return ProductCoverage.COMPATIBLE;
         }
@@ -254,7 +250,7 @@ class ChartUpdater {
             }
             modelPos = model.getImageToModelTransform(0).transform(pixel, null);
         } else if (position == cursorPosition && level == rasterLevel &&
-                band.getImageToModelTransform().equals(spectrumTopComponent.getCurrentView().getRaster().getImageToModelTransform())) {
+                band.getImageToModelTransform().equals(context.getRasterImageToModelTransform())) {
             return readSample(band, rasterPixelX, rasterPixelY, level);
         }
         if (modelPos == null) {
@@ -287,7 +283,7 @@ class ChartUpdater {
     }
 
     private void fillDatasetWithPinSeries(List<DisplayableSpectrum> spectra, XYSeriesCollection dataset, JFreeChart chart) {
-        Placemark[] pins = spectrumTopComponent.getDisplayedPins();
+        Placemark[] pins = context.getDisplayedPins();
         for (Placemark pin : pins) {
             List<XYSeries> pinSeries = createXYSeriesFromPin(pin, dataset.getSeriesCount(), spectra, chart);
             pinSeries.forEach(dataset::addSeries);
@@ -298,7 +294,7 @@ class ChartUpdater {
         final Map<Band, Double> energies = pinToEnergies.computeIfAbsent(pin, p -> new HashMap<>());
         SamplePosition position = null;
         List<XYSeries> pinSeries = new ArrayList<>();
-        Color pinColor = PlacemarkUtils.getPlacemarkColor(pin, spectrumTopComponent.getCurrentView());
+        Color pinColor = context.getPinColor(pin);
         int numberOfSpectra = spectra.size();
         for (DisplayableSpectrum spectrum : spectra) {
             String seriesKey;
@@ -369,8 +365,8 @@ class ChartUpdater {
         cursorPosition = null;
         showsValidCursorSpectra = false;
         if (dataset != null) {
-            int numberOfSelectedSpectra = spectrumTopComponent.getSelectedSpectra().size();
-            int numberOfPins = spectrumTopComponent.getDisplayedPins().length;
+            int numberOfSelectedSpectra = context.getSelectedSpectrumCount();
+            int numberOfPins = context.getDisplayedPins().length;
             int numberOfDisplayedGraphs = numberOfPins * numberOfSelectedSpectra;
             while (dataset.getSeriesCount() > numberOfDisplayedGraphs) {
                 dataset.removeSeries(dataset.getSeriesCount() - 1);
@@ -405,10 +401,41 @@ class ChartUpdater {
         if (rasterLevel < multiLevelModel.getLevelCount()) {
             return rasterLevel;
         }
-        return ImageLayer.getLevel(multiLevelModel, spectrumTopComponent.getCurrentView().getViewport());
+        return context.getViewportLevel(multiLevelModel);
     }
 
     Map<Placemark, Map<Band, Double>> getPinToEnergies() {
         return pinToEnergies;
+    }
+
+    interface ChartUpdaterContext {
+
+        boolean hasCurrentView();
+
+        boolean isShowingCursorSpectrum();
+
+        boolean isDomainAxisAdjustmentIsFrozen();
+
+        boolean isRangeAxisAdjustmentIsFrozen();
+
+        void setCodeInducedAxisChange(boolean active);
+
+        Placemark[] getDisplayedPins();
+
+        Color getPinColor(Placemark pin);
+
+        int getSelectedSpectrumCount();
+
+        Geometry getProductIntersection(Product product);
+
+        GeoCoding getGeoCoding();
+
+        AffineTransform getImageToModelTransform(int level);
+
+        AffineTransform getRasterImageToModelTransform();
+
+        AffineTransform getModelToImageTransform(int level);
+
+        int getViewportLevel(MultiLevelModel model);
     }
 }

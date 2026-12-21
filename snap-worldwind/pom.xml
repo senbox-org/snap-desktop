@@ -29,6 +29,7 @@
     <packaging>nbm</packaging>
 
     <properties>
+        <testAgent>${mockito.agent}</testAgent>
         <jogamp.version>2.6.0</jogamp.version>
     </properties>
 

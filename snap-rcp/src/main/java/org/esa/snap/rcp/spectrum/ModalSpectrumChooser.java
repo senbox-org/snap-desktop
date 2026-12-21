@@ -31,7 +31,7 @@ public class ModalSpectrumChooser extends ModalDialog {
     private static final int index_band_wavelength = 3;
     private static final int index_band_bandwidth = 4;
     private static final int index_band_unit = 5;
-    private final String[] band_columns = {
+    private static final String[] band_columns = {
             "",
             "Band name",
             "Band description",
@@ -55,7 +55,6 @@ public class ModalSpectrumChooser extends ModalDialog {
 
     private TableLayout _spectraPanelLayout;
     private JPanel _spectraPanel;
-    private boolean _bulkBandSelectionChangeOngoing = false;
 
     public ModalSpectrumChooser(final Window parent, DisplayableSpectrum[] originalSpectra) {
         super(parent, "Available Spectra", ModalDialog.ID_OK_CANCEL_HELP, "showSpectrumWnd");
@@ -115,7 +114,8 @@ public class ModalSpectrumChooser extends ModalDialog {
         spectraPanel.add(new JLabel("Symbol Size"));
 
         for (int spectrumIndex = 0; spectrumIndex < _spectra.length; spectrumIndex++) {
-            addSpectrumComponentsToSpectraPanel(spectrumIndex, spectraPanel);
+            JCheckBox spectrumCheckBox = new JCheckBox();
+            addSpectrumComponentsToSpectraPanel(spectrumIndex, spectraPanel, spectrumCheckBox);
             _spectraPanelLayout.setCellColspan((spectrumIndex * 2) + 2, 1, 7);
             spectraPanel.add(new JLabel());
             final JPanel bandTablePanel = new JPanel(new BorderLayout());
@@ -124,7 +124,7 @@ public class ModalSpectrumChooser extends ModalDialog {
             spectraPanel.add(bandTablePanel);
             _horizontalSeparator[spectrumIndex] = horizontalSeparator;
             _bandTablePanels[spectrumIndex] = bandTablePanel;
-            _bandTableContents[spectrumIndex] = createBandsTable(spectrumIndex);
+            _bandTableContents[spectrumIndex] = createBandsTable(_spectra[spectrumIndex], spectrumCheckBox);
         }
         final Component verticalSpacer = _spectraPanelLayout.createVerticalSpacer();
         spectraPanel.add(verticalSpacer);
@@ -132,18 +132,12 @@ public class ModalSpectrumChooser extends ModalDialog {
         return spectraPanel;
     }
 
-    private void addSpectrumComponentsToSpectraPanel(int spectrumIndex, JPanel spectraPanel) {
+    private void addSpectrumComponentsToSpectraPanel(int spectrumIndex, JPanel spectraPanel, JCheckBox spectrumSelectedCheckBox) {
         final DisplayableSpectrum spectrum = _spectra[spectrumIndex];
         final AbstractButton collapseButton = ToolButtonFactory.createButton(collapse_expand_icons[0], false);
         collapseButton.addActionListener(new ModalSpectrumChooser.CollapseListener(spectrumIndex));
         spectraPanel.add(collapseButton);
         final ImageIcon shapeIcon = SpectrumShapeProvider.getShapeIcon(spectrum.getSymbolIndex());
-        final JCheckBox spectrumSelectedCheckBox = new JCheckBox();
-        spectrumSelectedCheckBox.setSelected(spectrum.isSelected());
-        spectrumSelectedCheckBox.addActionListener(e -> {
-            final boolean selected = spectrumSelectedCheckBox.isSelected();
-            spectrum.setSelected(selected);
-        });
         spectraPanel.add(spectrumSelectedCheckBox);
 
         final JLabel spectrumNameLabel = new JLabel(spectrum.getName());
@@ -223,14 +217,12 @@ public class ModalSpectrumChooser extends ModalDialog {
         _spectraPanel.updateUI();
     }
 
-    private JPanel createBandsTable(int spectrumIndex) {
-        final DisplayableSpectrum spectrum = _spectra[spectrumIndex];
+    static DefaultTableModel createBandTableModel(DisplayableSpectrum spectrum, JCheckBox spectrumCheckBox,
+                                                  JButton selectAll, JButton selectNone) {
         final Band[] bands = spectrum.getSpectralBands();
         final int numSpectralBands = bands.length;
         final int numSelectedBands = spectrum.getSelectedBands().length;
 
-        final JButton selectAll = createLabelButton("Select all");
-        final JButton selectNone = createLabelButton("Select none");
         updateEnabledState(selectAll, selectNone, numSpectralBands, numSelectedBands);
 
         Object[][] spectrumData = new Object[numSpectralBands][band_columns.length];
@@ -246,16 +238,34 @@ public class ModalSpectrumChooser extends ModalDialog {
         }
 
         final ModalSpectrumChooser.BandTableModel bandTableModel = new ModalSpectrumChooser.BandTableModel(spectrumData, band_columns);
+        SelectAllNoneActionListener listener = new SelectAllNoneActionListener(selectAll, selectNone, bands, bandTableModel);
+        selectAll.addActionListener(listener);
+        selectNone.addActionListener(listener);
+        spectrumCheckBox.setSelected(spectrum.isSelected());
+        spectrumCheckBox.addActionListener(e -> {
+            boolean selected = spectrumCheckBox.isSelected();
+            spectrum.setSelected(selected);
+            if (selected && !spectrum.hasSelectedBands()) {
+                listener.setAllBandsSelected(true);
+            }
+        });
         bandTableModel.addTableModelListener(e -> {
             if (e.getColumn() == index_band_selected) {
                 final int bandRow = e.getFirstRow();
                 final Boolean selected = (Boolean) bandTableModel.getValueAt(bandRow, e.getColumn());
                 spectrum.setBandSelected(bandRow, selected);
-                if (!_bulkBandSelectionChangeOngoing) {
+                if (!listener.bulkChange) {
                     updateEnabledState(selectAll, selectNone, numSpectralBands, spectrum.getSelectedBands().length);
                 }
             }
         });
+        return bandTableModel;
+    }
+
+    private JPanel createBandsTable(DisplayableSpectrum spectrum, JCheckBox spectrumCheckBox) {
+        final JButton selectAll = createLabelButton("Select all");
+        final JButton selectNone = createLabelButton("Select none");
+        DefaultTableModel bandTableModel = createBandTableModel(spectrum, spectrumCheckBox, selectAll, selectNone);
         JTable bandsTable = new JTable(bandTableModel);
         bandsTable.setRowSorter(new TableRowSorter<>(bandTableModel));
 
@@ -272,10 +282,6 @@ public class ModalSpectrumChooser extends ModalDialog {
 
         final TableColumn bandwidthColumn = bandsTable.getColumnModel().getColumn(index_band_bandwidth);
         bandwidthColumn.setCellRenderer(new DecimalTableCellRenderer(new DecimalFormat("###0.0##")));
-
-        final ActionListener listener = new SelectAllNoneActionListener(selectAll, selectNone, bands, bandTableModel);
-        selectAll.addActionListener(listener);
-        selectNone.addActionListener(listener);
 
         final JPanel selectAllNonePanel = new JPanel();
         selectAllNonePanel.setLayout(new BoxLayout(selectAllNonePanel, BoxLayout.X_AXIS));
@@ -386,7 +392,8 @@ public class ModalSpectrumChooser extends ModalDialog {
 
     }
 
-    private class SelectAllNoneActionListener implements ActionListener {
+    private static class SelectAllNoneActionListener implements ActionListener {
+        private boolean bulkChange;
         private final JButton selectAll;
         private final JButton selectNone;
         private final Band[] bands;
@@ -401,16 +408,18 @@ public class ModalSpectrumChooser extends ModalDialog {
 
         @Override
         public void actionPerformed(final ActionEvent e) {
-            final boolean selectionValue = selectAll == e.getSource();
-            selectAll.setEnabled(!selectionValue);
-            selectNone.setEnabled(selectionValue);
-            _bulkBandSelectionChangeOngoing = true;
+            setAllBandsSelected(selectAll == e.getSource());
+        }
+
+        private void setAllBandsSelected(boolean selectionValue) {
+            updateEnabledState(selectAll, selectNone, bands.length, selectionValue ? bands.length : 0);
+            bulkChange = true;
             try {
                 for (int i = 0; i < bands.length; i++) {
                     bandTableModel.setValueAt(selectionValue, i, index_band_selected);
                 }
             } finally {
-                _bulkBandSelectionChangeOngoing = false;
+                bulkChange = false;
             }
         }
     }

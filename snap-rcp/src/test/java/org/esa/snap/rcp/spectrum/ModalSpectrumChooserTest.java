@@ -8,6 +8,7 @@ import org.esa.snap.ui.product.spectrum.SpectrumBand;
 import org.junit.Test;
 
 import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
 import java.awt.BasicStroke;
 import java.awt.Color;
 
@@ -118,5 +119,69 @@ public class ModalSpectrumChooserTest {
         ModalSpectrumChooser.updateEnabledState(selectAll, selectNone, 4, 2);
         assertEquals(true, selectAll.isEnabled());
         assertEquals(true, selectNone.isEnabled());
+    }
+
+    @Test
+    @STTM("SNAP-4235")
+    public void selectingSpectrumSelectsAllBandsOnlyOnTheDialogCopy() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            DisplayableSpectrum original = createSpectrum(false);
+            DisplayableSpectrum copy = ModalSpectrumChooser.createClone(new DisplayableSpectrum[]{original})[0];
+            JCheckBox checkBox = new JCheckBox();
+            JButton all = new JButton();
+            JButton none = new JButton();
+            DefaultTableModel model = ModalSpectrumChooser.createBandTableModel(copy, checkBox, all, none);
+
+            assertFalse(copy.hasSelectedBands());
+            checkBox.doClick(0);
+
+            assertTrue(copy.isSelected());
+            assertEquals(2, copy.getSelectedBands().length);
+            assertEquals(Boolean.TRUE, model.getValueAt(0, 0));
+            assertEquals(Boolean.TRUE, model.getValueAt(1, 0));
+            assertFalse(all.isEnabled());
+            assertTrue(none.isEnabled());
+            assertFalse(original.isSelected());
+            assertFalse(original.hasSelectedBands());
+
+            none.doClick(0);
+            assertTrue(copy.isSelected());
+            assertFalse(copy.hasSelectedBands());
+            assertTrue(all.isEnabled());
+            assertFalse(none.isEnabled());
+            checkBox.doClick(0);
+            assertFalse(copy.hasSelectedBands());
+            all.doClick(0);
+            assertEquals(2, copy.getSelectedBands().length);
+        });
+    }
+
+    @Test
+    @STTM("SNAP-4235")
+    public void togglingSpectrumPreservesPartialSelection() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            DisplayableSpectrum spectrum = createSpectrum(true);
+            JCheckBox checkBox = new JCheckBox();
+            DefaultTableModel model = ModalSpectrumChooser.createBandTableModel(
+                    spectrum, checkBox, new JButton(), new JButton());
+            checkBox.doClick(0);
+            assertTrue(spectrum.isSelected());
+            assertTrue(spectrum.isBandSelected(0));
+            assertFalse(spectrum.isBandSelected(1));
+            checkBox.doClick(0);
+            assertFalse(spectrum.isSelected());
+            assertTrue(spectrum.isBandSelected(0));
+            assertFalse(spectrum.isBandSelected(1));
+            assertEquals(Boolean.TRUE, model.getValueAt(0, 0));
+            assertEquals(Boolean.FALSE, model.getValueAt(1, 0));
+        });
+    }
+
+    private static DisplayableSpectrum createSpectrum(boolean firstSelected) {
+        DisplayableSpectrum spectrum = new DisplayableSpectrum("Visible", 1);
+        spectrum.addBand(new SpectrumBand(new Band("red", ProductData.TYPE_FLOAT32, 1, 1), firstSelected));
+        spectrum.addBand(new SpectrumBand(new Band("green", ProductData.TYPE_FLOAT32, 1, 1), false));
+        spectrum.setSelected(false);
+        return spectrum;
     }
 }

@@ -29,6 +29,10 @@
     <name>SNAP User Interface Library</name>
     <description>This module provides user interface components used by SNAP.</description>
 
+    <properties>
+        <testAgent>${mockito.agent}</testAgent>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.netbeans.api</groupId>

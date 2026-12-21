@@ -15,13 +15,14 @@
  */
 package org.esa.snap.rcp.spectrum;
 
-import eu.esa.snap.core.datamodel.group.BandGroup;
+import com.bc.ceres.glayer.support.ImageLayer;
+import com.bc.ceres.multilevel.MultiLevelModel;
 import eu.esa.snap.core.datamodel.group.BandGroupsManager;
 import org.esa.snap.core.datamodel.*;
 import org.esa.snap.core.util.FeatureUtils;
-import org.esa.snap.core.util.StringUtils;
 import org.esa.snap.rcp.SnapApp;
 import org.esa.snap.rcp.actions.help.HelpAction;
+import org.esa.snap.rcp.placemark.PlacemarkUtils;
 import org.esa.snap.rcp.placemark.ProductChooser;
 import org.esa.snap.rcp.statistics.XYPlotMarker;
 import org.esa.snap.rcp.util.Dialogs;
@@ -29,15 +30,11 @@ import org.esa.snap.rcp.windows.ToolTopComponent;
 import org.esa.snap.ui.*;
 import org.esa.snap.ui.product.ProductSceneView;
 import org.esa.snap.ui.product.spectrum.DisplayableSpectrum;
-import org.esa.snap.ui.product.spectrum.SpectrumBand;
-import org.esa.snap.ui.product.spectrum.SpectrumShapeProvider;
-import org.esa.snap.ui.product.spectrum.SpectrumStrokeProvider;
 import org.esa.snap.ui.tool.ToolButtonFactory;
 import org.jfree.chart.*;
 import org.jfree.chart.axis.ValueAxis;
 import org.jfree.chart.plot.PlotOrientation;
 import org.jfree.data.xy.XYDataset;
-import org.jspecify.annotations.NonNull;
 import org.locationtech.jts.geom.Geometry;
 import org.openide.awt.ActionID;
 import org.openide.awt.ActionReference;
@@ -49,6 +46,7 @@ import org.openide.windows.TopComponent;
 import javax.swing.*;
 import javax.swing.border.BevelBorder;
 import java.awt.*;
+import java.awt.geom.AffineTransform;
 import java.awt.geom.Point2D;
 import java.io.IOException;
 import java.util.List;
@@ -76,8 +74,7 @@ public class SpectrumTopComponent extends ToolTopComponent {
 
     private boolean wasOpenedBefore = false;
 
-    private final Map<Product, DisplayableSpectrum[]> productToSpectraMap = new HashMap<>();
-    private final Map<Product, List<SpectrumBand>> productToSpectralBandsMap = new HashMap<>();
+    private final Map<Product, ProductSpectra> productToSpectraMap = new HashMap<>();
     private final List<Product> secondaryProducts = new ArrayList<>();
     private final Map<Product, Geometry> productIntersection = new HashMap<>();
 
@@ -126,44 +123,6 @@ public class SpectrumTopComponent extends ToolTopComponent {
         return bandGroupsManager;
     }
 
-    //package local for testing
-    static DisplayableSpectrum[] createSpectraFromUngroupedBands(SpectrumBand[] ungroupedBands, int symbolIndex, int strokeIndex) {
-        List<String> knownUnits = new ArrayList<>();
-        List<DisplayableSpectrum> displayableSpectrumList = new ArrayList<>();
-        DisplayableSpectrum defaultSpectrum = new DisplayableSpectrum("tbd", -1);
-
-        String namePrefix = null;
-        for (SpectrumBand ungroupedBand : ungroupedBands) {
-            if (namePrefix == null) {
-                namePrefix = "[" + ungroupedBand.getOriginalBand().getProduct().getRefNo() + "]";
-            }
-
-            final String unit = ungroupedBand.getOriginalBand().getUnit();
-            if (StringUtils.isNullOrEmpty(unit)) {
-                defaultSpectrum.addBand(ungroupedBand);
-            } else if (knownUnits.contains(unit)) {
-                displayableSpectrumList.get(knownUnits.indexOf(unit)).addBand(ungroupedBand);
-            } else {
-                knownUnits.add(unit);
-                final DisplayableSpectrum spectrum = new DisplayableSpectrum(namePrefix + "Bands measured in " + unit, symbolIndex);
-                symbolIndex++;
-                spectrum.setLineStyle(SpectrumStrokeProvider.getStroke(strokeIndex));
-                strokeIndex++;
-                spectrum.addBand(ungroupedBand);
-                displayableSpectrumList.add(spectrum);
-            }
-        }
-        if (strokeIndex == 0) {
-            defaultSpectrum.setName(namePrefix + DisplayableSpectrum.DEFAULT_SPECTRUM_NAME);
-        } else {
-            defaultSpectrum.setName(namePrefix + DisplayableSpectrum.REMAINING_BANDS_NAME);
-        }
-        defaultSpectrum.setSymbolIndex(symbolIndex);
-        defaultSpectrum.setLineStyle(SpectrumStrokeProvider.getStroke(strokeIndex));
-        displayableSpectrumList.add(defaultSpectrum);
-        return displayableSpectrumList.toArray(new DisplayableSpectrum[0]);
-    }
-
     @Override
     public HelpCtx getHelpCtx() {
         return new HelpCtx(Bundle.CTL_SpectrumTopComponent_HelpId());
@@ -181,11 +140,7 @@ public class SpectrumTopComponent extends ToolTopComponent {
             if (currentView != null) {
                 currentView.addPropertyChangeListener(ProductSceneView.PROPERTY_NAME_SELECTED_PIN, pinSelectionChangeListener);
                 setCurrentProduct(currentView.getProduct());
-                if (!productToSpectraMap.containsKey(currentProduct)) {
-                    setUpSpectra();
-                } else {
-                    atLeastSelectOneSpectrum();
-                }
+                setUpSpectra();
                 recreateChart();
             }
             updateUIState();
@@ -204,8 +159,8 @@ public class SpectrumTopComponent extends ToolTopComponent {
         return secondaryProducts;
     }
 
-    DisplayableSpectrum[] getSpectraOfProduct(final Product product) {
-        return productToSpectraMap.get(product);
+    ChartUpdater.ChartUpdaterContext createChartUpdaterContext() {
+        return new SpectrumChartUpdaterAdapter(this);
     }
 
     ChartHandler getChartHandler() {
@@ -244,10 +199,10 @@ public class SpectrumTopComponent extends ToolTopComponent {
         if (currentProduct != product) {
             Product oldProduct = currentProduct;
             currentProduct = product;
-            if (oldProduct != null) {
+            if (oldProduct != null && !secondaryProducts.contains(oldProduct)) {
                 oldProduct.removeProductNodeListener(productNodeHandler);
             }
-            if (currentProduct != null) {
+            if (currentProduct != null && !secondaryProducts.contains(currentProduct)) {
                 currentProduct.addProductNodeListener(productNodeHandler);
             }
             if (currentProduct == null) {
@@ -275,7 +230,7 @@ public class SpectrumTopComponent extends ToolTopComponent {
 
     private void updateSecondaryProductButtonState() {
         if (currentProduct == null) {
-            secondaryProducts.clear();
+            clearSecondaryProducts();
             clearProductIntersections();
             showSecondaryProductSpectrumButton.setEnabled(false);
             return;
@@ -339,36 +294,6 @@ public class SpectrumTopComponent extends ToolTopComponent {
             Dialogs.showInformation("Spectrum Tip", message, SUPPRESS_MESSAGE_KEY);
             tipShown = true;
         }
-    }
-
-    private SpectrumBand[] getAvailableSpectralBands(Product product) {
-//        System.out.println("getAvailableSpectralBands for productNr: " + product.getRefNo());
-
-        if (!productToSpectralBandsMap.containsKey(product)) {
-            productToSpectralBandsMap.put(product, new ArrayList<>());
-        }
-
-        List<SpectrumBand> spectrumBands = productToSpectralBandsMap.get(product);
-        Band[] bands = product.getBands();
-        for (Band band : bands) {
-            if (isSpectralBand(band) && !band.isFlagBand()) {
-                boolean isAlreadyIncluded = false;
-                for (SpectrumBand spectrumBand : spectrumBands) {
-                    if (spectrumBand.getOriginalBand() == band) {
-                        isAlreadyIncluded = true;
-                        break;
-                    }
-                }
-                if (!isAlreadyIncluded) {
-                    spectrumBands.add(new SpectrumBand(band, true));
-                }
-            }
-        }
-        return spectrumBands.toArray(new SpectrumBand[0]);
-    }
-
-    static boolean isSpectralBand(@NonNull Band band) {
-        return band.getSpectralWavelength() > 0.0;
     }
 
     private void initUI() {
@@ -529,7 +454,6 @@ public class SpectrumTopComponent extends ToolTopComponent {
                     setCurrentProduct(null);
                 }
                 productToSpectraMap.remove(removedProduct);
-                productToSpectralBandsMap.remove(removedProduct);
                 removedProduct.removeProductNodeListener(productNodeHandler);
                 secondaryProducts.remove(removedProduct);
                 PlacemarkGroup pinGroup = removedProduct.getPinGroup();
@@ -558,18 +482,28 @@ public class SpectrumTopComponent extends ToolTopComponent {
         return productIntersection.get(product);
     }
 
-    private void clearProductIntersections() {
+    void clearProductIntersections() {
         productIntersection.clear();
         chartHandler.clearPositionCaches();
     }
 
-    private void selectSecondaryProduct() {
+    private void clearSecondaryProducts() {
+        for (Product secondary : secondaryProducts) {
+            if (secondary != currentProduct) {
+                secondary.removeProductNodeListener(productNodeHandler);
+            }
+        }
+        secondaryProducts.clear();
+    }
+
+    void selectSecondaryProduct() {
         clearProductIntersections();
-        if (currentProduct == null) {
-            secondaryProducts.clear();
+        if (getCurrentProduct() == null) {
+            clearSecondaryProducts();
             return;
         }
-        if (!showSecondaryProductSpectrumButton.isSelected()) {
+        if (!showSecondaryProductSpectra()) {
+            recreateChart();
             return;
         }
         final Geometry primGeometry = FeatureUtils.createGeoBoundaryPolygon(currentProduct);
@@ -609,41 +543,48 @@ public class SpectrumTopComponent extends ToolTopComponent {
         }
 
         showSecondaryProductSpectrumButton.setSelected(selectedProducts.length > 0);
-        secondaryProducts.clear();
+        clearSecondaryProducts();
         secondaryProducts.addAll(Arrays.asList(selectedProducts));
         for (Product selectedProduct : selectedProducts) {
-            selectedProduct.addProductNodeListener(productNodeHandler);
+            if (selectedProduct != currentProduct) {
+                selectedProduct.addProductNodeListener(productNodeHandler);
+            }
         }
         setUpSpectra();
         recreateChart();
     }
 
+    List<Product> getDisplayedProducts() {
+        Product primary = getCurrentProduct();
+        if (primary == null) {
+            return List.of();
+        }
+        List<Product> displayed = new ArrayList<>();
+        displayed.add(primary);
+        if (showSecondaryProductSpectra()) {
+            for (Product secondary : getSecondaryProducts()) {
+                if (secondary != primary) {
+                    displayed.add(secondary);
+                }
+            }
+        }
+        return displayed;
+    }
+
     private void selectSpectralBands() {
-        final List<Product> spectraToBeDisplayed = new ArrayList<>();
-        spectraToBeDisplayed.add(currentProduct);
-        spectraToBeDisplayed.addAll(getSecondaryProducts());
         final List<DisplayableSpectrum> allSpectraList = new ArrayList<>();
-        for (Product product : spectraToBeDisplayed) {
-            allSpectraList.addAll(Arrays.asList(productToSpectraMap.get(product)));
+        for (Product product : getDisplayedProducts()) {
+            ProductSpectra spectra = productToSpectraMap.get(product);
+            if (spectra != null) {
+                allSpectraList.addAll(spectra.getSpectra());
+            }
         }
         final DisplayableSpectrum[] allSpectra = allSpectraList.toArray(new DisplayableSpectrum[0]);
         final ModalSpectrumChooser modalSpectrumChooser = new ModalSpectrumChooser(SwingUtilities.getWindowAncestor(this), allSpectra);
         if (modalSpectrumChooser.show() == AbstractDialog.ID_OK) {
             final DisplayableSpectrum[] spectra = modalSpectrumChooser.getSpectra();
-            final Map<Product, List<DisplayableSpectrum>> productSpectra = new HashMap<>();
-            for (DisplayableSpectrum displayableSpectrum : spectra) {
-                final Band[] selectedBands = displayableSpectrum.getSelectedBands();
-                if (selectedBands == null || selectedBands.length == 0) {
-                    continue;
-                }
-                Product product = displayableSpectrum.getSpectralBands()[0].getProduct();
-                if (!productSpectra.containsKey(product)) {
-                    productSpectra.put(product, new ArrayList<>());
-                }
-                productSpectra.get(product).add(displayableSpectrum);
-            }
-            for (Product product : productSpectra.keySet()) {
-                productToSpectraMap.put(product, productSpectra.get(product).toArray(new DisplayableSpectrum[0]));
+            for (int i = 0; i < spectra.length; i++) {
+                ProductSpectra.applySettings(allSpectra[i], spectra[i]);
             }
         }
     }
@@ -684,156 +625,42 @@ public class SpectrumTopComponent extends ToolTopComponent {
         }
 
         setUpSpectra(currentProduct);
-        atLeastSelectOneSpectrum();
 
         for (Product secondaryProduct : secondaryProducts) {
-            setUpSpectra(secondaryProduct);
-        }
-    }
-
-    private void atLeastSelectOneSpectrum() {
-        DisplayableSpectrum[] displayableSpectra = productToSpectraMap.get(currentProduct);
-        for (DisplayableSpectrum displayableSpectrum : displayableSpectra) {
-            if (displayableSpectrum.isSelected()) {
-                return;
+            if (secondaryProduct != currentProduct) {
+                setUpSpectra(secondaryProduct);
             }
         }
-        displayableSpectra[0].setSelected(true);
     }
 
-    private void setUpSpectra(Product product) {
-        final SpectrumBand[] availableSpectralBands = getAvailableSpectralBands(product);
-        if (availableSpectralBands.length == 0) {
-            productToSpectraMap.put(product, new DisplayableSpectrum[0]);
+    void setUpSpectra(Product product) {
+        if (product == null || (product != currentProduct && !secondaryProducts.contains(product))) {
             return;
         }
-        final String namePrefix = "[" + product.getRefNo() + "]";
-        int displayIndex = 0;
-        final List<DisplayableSpectrum> spectra = new ArrayList<>();
-        final BandGroup[] userBandGroups = bandGroupsManager.getGroupsMatchingProduct(product);
-        if (userBandGroups.length > 0) {
-            final DisplayableSpectrum[] userGroupingSpectra = new DisplayableSpectrum[userBandGroups.length];
-            for (int i = 0; i < userBandGroups.length; i++) {
-                final int symbolIndex = SpectrumShapeProvider.getValidIndex(displayIndex, false);
-                ++displayIndex;
-                final BandGroup userBandGroup = userBandGroups[i];
-                final String spectrumName = namePrefix + userBandGroup.getName();
-                final DisplayableSpectrum spectrum = new DisplayableSpectrum(spectrumName, symbolIndex);
-                spectrum.setSelected(false);
-                spectrum.setLineStyle(SpectrumStrokeProvider.getStroke(i));
-
-                String[] bandNames = userBandGroup.getMatchingBandNames(product);
-                for (final String bandName : bandNames) {
-                    for (SpectrumBand availableSpectralBand : availableSpectralBands) {
-                        if (availableSpectralBand.getName().equals(bandName)) {
-                            spectrum.addBand(availableSpectralBand);
-                        }
-                    }
-                }
-
-                userGroupingSpectra[i] = spectrum;
-            }
-
-            spectra.addAll(Arrays.asList(userGroupingSpectra));
-        }
-
-        final RasterDataNode raster = currentView.getRaster();
-        final BandGroup autoGrouping = product.getAutoGrouping();
-        if (autoGrouping != null) {
-            final int selectedSpectrumIndex = autoGrouping.indexOf(raster.getName());
-            DisplayableSpectrum[] autoGroupingSpectra = new DisplayableSpectrum[autoGrouping.size()];
-            final Iterator<String[]> iterator = autoGrouping.iterator();
-            int i = 0;
-            while (iterator.hasNext()) {
-                final String[] autoGroupingNameAsArray = iterator.next();
-                StringBuilder spectrumNameBuilder = new StringBuilder(autoGroupingNameAsArray[0]);
-                if (autoGroupingNameAsArray.length > 1) {
-                    for (int j = 1; j < autoGroupingNameAsArray.length; j++) {
-                        String autoGroupingNamePart = autoGroupingNameAsArray[j];
-                        spectrumNameBuilder.append("_").append(autoGroupingNamePart);
-                    }
-                }
-                final String spectrumName = spectrumNameBuilder.toString();
-                int symbolIndex = SpectrumShapeProvider.getValidIndex(displayIndex, false);
-                ++displayIndex;
-                DisplayableSpectrum spectrum = new DisplayableSpectrum(namePrefix + spectrumName, symbolIndex);
-                spectrum.setSelected(i == selectedSpectrumIndex);
-                autoGroupingSpectra[i] = spectrum;
-                i++;
-            }
-            List<SpectrumBand> ungroupedBandsList = new ArrayList<>();
-            for (SpectrumBand availableSpectralBand : availableSpectralBands) {
-                final String bandName = availableSpectralBand.getName();
-                final int spectrumIndex = autoGrouping.indexOf(bandName);
-                if (spectrumIndex != -1) {
-                    autoGroupingSpectra[spectrumIndex].addBand(availableSpectralBand);
-                } else {
-                    ungroupedBandsList.add(availableSpectralBand);
-                }
-            }
-            int strokeIdx = 0;
-            for (DisplayableSpectrum spectrum : autoGroupingSpectra) {
-                final Band[] spectralBands = spectrum.getSpectralBands();
-                if (spectralBands.length > 0) {
-                    spectrum.setLineStyle(SpectrumStrokeProvider.getStroke(strokeIdx));
-                    spectra.add(spectrum);
-                    strokeIdx++;
-                }
-            }
-            if (!ungroupedBandsList.isEmpty()) {
-                int validIndex = SpectrumShapeProvider.getValidIndex(displayIndex, false);
-                ++displayIndex;
-                final DisplayableSpectrum[] spectraFromUngroupedBands =
-                        createSpectraFromUngroupedBands(ungroupedBandsList.toArray(new SpectrumBand[0]),
-                                validIndex, i);
-                spectra.addAll(Arrays.asList(spectraFromUngroupedBands));
-            }
-        } else {
-            DisplayableSpectrum[] spectraFromUngroupedBands = createSpectraFromUngroupedBands(availableSpectralBands, 1, 0);
-            spectra.addAll(Arrays.asList(spectraFromUngroupedBands));
-        }
-        spectra.removeIf(spectrum -> spectrum.getSpectralBands().length == 0);
-        productToSpectraMap.put(product, spectra.toArray(new DisplayableSpectrum[0]));
+        ProductSpectra spectra = productToSpectraMap.computeIfAbsent(product, ProductSpectra::new);
+        String rasterName = currentView == null ? null : currentView.getRaster().getName();
+        spectra.update(bandGroupsManager.getGroupsMatchingProduct(product), rasterName, product == currentProduct);
     }
 
     DisplayableSpectrum[] getAllSpectra() {
-        if (currentView == null || !productToSpectraMap.containsKey(currentProduct)) {
+        ProductSpectra spectra = productToSpectraMap.get(currentProduct);
+        if (currentView == null || spectra == null) {
             return new DisplayableSpectrum[0];
         }
-        return productToSpectraMap.get(currentProduct);
+        return spectra.getSpectra().toArray(new DisplayableSpectrum[0]);
     }
 
     List<DisplayableSpectrum> getSelectedSpectra() {
-        List<DisplayableSpectrum> selectedSpectra = new ArrayList<>();
+        List<DisplayableSpectrum> selected = new ArrayList<>();
         if (currentView != null) {
-            if (currentProduct != null && productToSpectraMap.containsKey(currentProduct)) {
-                DisplayableSpectrum[] allSpectra = productToSpectraMap.get(currentProduct);
-                for (DisplayableSpectrum displayableSpectrum : allSpectra) {
-                    if (displayableSpectrum.isSelected()) {
-                        selectedSpectra.add(displayableSpectrum);
-                    }
-                }
-            }
-            if (showSecondaryProductSpectra()) {
-                for (Product product : secondaryProducts) {
-                    if (productToSpectraMap.containsKey(product)) {
-                        DisplayableSpectrum[] secondarySpectra = productToSpectraMap.get(product);
-                        for (DisplayableSpectrum displayableSpectrum : secondarySpectra) {
-                            if (displayableSpectrum.isSelected()) {
-                                selectedSpectra.add(displayableSpectrum);
-                            }
-                        }
-                    }
+            for (Product product : getDisplayedProducts()) {
+                ProductSpectra spectra = productToSpectraMap.get(product);
+                if (spectra != null) {
+                    selected.addAll(spectra.getSelectedSpectra());
                 }
             }
         }
-        return selectedSpectra;
-    }
-
-    void updateSpectraUnits() {
-        for (DisplayableSpectrum spectrum : getAllSpectra()) {
-            spectrum.updateUnit();
-        }
+        return selected;
     }
 
     void removeCursorSpectraFromDataset() {
@@ -887,5 +714,84 @@ public class SpectrumTopComponent extends ToolTopComponent {
 
     public boolean isPixelPosNotAvailable() {
         return pixelPosNotAvailable;
+    }
+
+    static final class SpectrumChartUpdaterAdapter implements ChartUpdater.ChartUpdaterContext {
+
+        private final SpectrumTopComponent component;
+
+        SpectrumChartUpdaterAdapter(SpectrumTopComponent component) {
+            this.component = component;
+        }
+
+        @Override
+        public boolean hasCurrentView() {
+            return component.getCurrentView() != null;
+        }
+
+        @Override
+        public boolean isShowingCursorSpectrum() {
+            return component.isShowingCursorSpectrum();
+        }
+
+        @Override
+        public boolean isDomainAxisAdjustmentIsFrozen() {
+            return component.isDomainAxisAdjustmentIsFrozen();
+        }
+
+        @Override
+        public boolean isRangeAxisAdjustmentIsFrozen() {
+            return component.isRangeAxisAdjustmentIsFrozen();
+        }
+
+        @Override
+        public void setCodeInducedAxisChange(boolean active) {
+            component.setCodeInducedAxisChange(active);
+        }
+
+        @Override
+        public Placemark[] getDisplayedPins() {
+            return component.getDisplayedPins();
+        }
+
+        @Override
+        public Color getPinColor(Placemark pin) {
+            return PlacemarkUtils.getPlacemarkColor(pin, component.getCurrentView());
+        }
+
+        @Override
+        public int getSelectedSpectrumCount() {
+            return component.getSelectedSpectra().size();
+        }
+
+        @Override
+        public Geometry getProductIntersection(Product product) {
+            return component.getProductIntersection(product);
+        }
+
+        @Override
+        public GeoCoding getGeoCoding() {
+            return component.getCurrentView().getRaster().getGeoCoding();
+        }
+
+        @Override
+        public AffineTransform getImageToModelTransform(int level) {
+            return component.getCurrentView().getBaseImageLayer().getImageToModelTransform(level);
+        }
+
+        @Override
+        public AffineTransform getRasterImageToModelTransform() {
+            return component.getCurrentView().getRaster().getImageToModelTransform();
+        }
+
+        @Override
+        public AffineTransform getModelToImageTransform(int level) {
+            return component.getCurrentView().getRaster().getMultiLevelModel().getModelToImageTransform(level);
+        }
+
+        @Override
+        public int getViewportLevel(MultiLevelModel model) {
+            return ImageLayer.getLevel(model, component.getCurrentView().getViewport());
+        }
     }
 }

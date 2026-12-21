@@ -33,7 +33,7 @@ class ChartHandler {
 
     ChartHandler(SpectrumTopComponent spectrumTopComponent, JFreeChart chart) {
         this.spectrumTopComponent = spectrumTopComponent;
-        chartUpdater = new ChartUpdater(this.spectrumTopComponent);
+        chartUpdater = new ChartUpdater(spectrumTopComponent.createChartUpdaterContext());
         this.chart = chart;
         setLegend(chart);
         setAutomaticRangeAdjustments(false);
@@ -125,6 +125,8 @@ class ChartHandler {
         if (spectrumTopComponent.getCurrentView() == null) {
             setPlotMessage(MESSAGE_NO_PRODUCT_SCENE_VIEW_SELECTED);
         } else if (!chartUpdater.showsValidCursorSpectra()) {
+            // Leave the plot message unchanged because invalid cursor
+            // spectra alone do not imply missing spectra or bands.
         } else if (spectrumTopComponent.getAllSpectra().length == 0) {
             setPlotMessage(MESSAGE_NO_SPECTRA_SELECTED);
         } else {
