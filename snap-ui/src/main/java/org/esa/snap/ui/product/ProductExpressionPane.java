@@ -20,14 +20,19 @@ import org.esa.snap.core.datamodel.Mask;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.TiePointGrid;
 import org.esa.snap.core.dataop.barithm.BandArithmetic;
+import org.esa.snap.core.dataop.barithm.BandMathsVector;
+import org.esa.snap.core.dataop.barithm.BandMathsVectorManager;
 import org.esa.snap.core.jexp.Namespace;
 import org.esa.snap.core.jexp.impl.ParserImpl;
+import org.esa.snap.core.jexp.impl.VectorNodeSymbol;
 import org.esa.snap.core.util.PropertyMap;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.ui.ExpressionPane;
 
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.ActionListener;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -46,6 +51,8 @@ public class ProductExpressionPane extends ExpressionPane {
     private JCheckBox inclMasksCheck;
     private JCheckBox inclGridsCheck;
     private JCheckBox inclFlagsCheck;
+    private JComboBox<String> vectorsBox;
+    private boolean updatingVectors;
 
     protected ProductExpressionPane(boolean booleanExpr,
                                     Product[] products,
@@ -115,7 +122,6 @@ public class ProductExpressionPane extends ExpressionPane {
             inclFlagsCheck.setSelected(true);
         }
 
-
         nodeList = createPatternList();
         JScrollPane scrollableNodeList = new JScrollPane(nodeList);
 
@@ -143,6 +149,7 @@ public class ProductExpressionPane extends ExpressionPane {
             final String[] productNames = new String[nameList.size()];
             nameList.toArray(productNames);
             productBox = new JComboBox<>(productNames);
+            productBox.setName("productBox");
             productBox.setEditable(false);
             productBox.setEnabled(products.length > 1);
             productBox.addActionListener(resetNodeListAL);
@@ -159,6 +166,46 @@ public class ProductExpressionPane extends ExpressionPane {
     }
 
     @Override
+    public void setVectorExpressionsAllowed(boolean allowed) {
+        super.setVectorExpressionsAllowed(allowed);
+        vectorsBox.setVisible(allowed);
+        updateVectors();
+    }
+
+    @Override
+    protected JPanel createPatternInsertionPane() {
+        JPanel patternPane = super.createPatternInsertionPane();
+        Component functionsBox = patternPane.getComponent(patternPane.getComponentCount() - 1);
+
+        vectorsBox = new JComboBox<>();
+        vectorsBox.setName("vectorsBox");
+        vectorsBox.setFont(functionsBox.getFont());
+        vectorsBox.setForeground(functionsBox.getForeground());
+        vectorsBox.setVisible(false);
+        vectorsBox.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(JList<?> list, Object value, int index,
+                                                          boolean selected, boolean focused) {
+                return super.getListCellRendererComponent(list, value == null ? "Vectors..." : value, index, selected, focused);
+            }
+        });
+        vectorsBox.addActionListener(e -> {
+            if (!updatingVectors && vectorsBox.getSelectedItem() != null) {
+                String name = (String) vectorsBox.getSelectedItem();
+                insertCodePattern(BandArithmetic.createExternalName(name));
+                vectorsBox.setSelectedIndex(-1);
+            }
+        });
+
+        GridBagLayout layout = (GridBagLayout) patternPane.getLayout();
+        GridBagConstraints constraints = layout.getConstraints(functionsBox);
+        constraints.gridy++;
+        patternPane.add(vectorsBox, constraints);
+
+        return patternPane;
+    }
+
+    @Override
     public void dispose() {
         products = null;
         currentProduct = null;
@@ -168,6 +215,7 @@ public class ProductExpressionPane extends ExpressionPane {
         inclMasksCheck = null;
         inclGridsCheck = null;
         inclFlagsCheck = null;
+        vectorsBox = null;
         super.dispose();
     }
 
@@ -226,6 +274,7 @@ public class ProductExpressionPane extends ExpressionPane {
             inclFlagsCheck.setEnabled(false);
         }
         nodeList.setListData(listEntries.toArray(new String[listEntries.size()]));
+        updateVectors();
     }
 
     private void setCurrentProduct() {
@@ -275,6 +324,34 @@ public class ProductExpressionPane extends ExpressionPane {
     private static void addFlagNameRefs(String namePrefix, String[] flagNames, List<String> list) {
         for (String flagName : flagNames) {
             list.add(namePrefix + flagName);
+        }
+    }
+
+    private void updateVectors() {
+        List<String> names = new ArrayList<>();
+        try {
+            if (currentProduct != null && areVectorExpressionsAllowed()) {
+                String prefix = getNodeNamePrefix();
+                Namespace namespace = getParser().getDefaultNamespace();
+
+                for (BandMathsVector vector : BandMathsVectorManager.getInstance().getAll()) {
+                    String name = prefix + vector.getName();
+
+                    if (namespace.resolveSymbol(name) instanceof VectorNodeSymbol) {
+                        names.add(name);
+                    }
+                }
+            }
+        } catch (IOException e) {
+            SystemUtils.LOG.warning("Could not load saved band maths vectors: " + e.getMessage());
+        }
+
+        updatingVectors = true;
+        try {
+            vectorsBox.setModel(new DefaultComboBoxModel<>(names.toArray(new String[0])));
+            vectorsBox.setSelectedIndex(-1);
+        } finally {
+            updatingVectors = false;
         }
     }
 
