@@ -143,12 +143,13 @@ class BandMathsDialog extends ModalDialog {
 
     @Override
     protected void onOK() {
+        String expression = getExpression();
         final List<Band> createdBands;
         try {
             if (saveExpressionOnly) {
-                checkExpressionForExternalReferences(getExpression());
+                checkExpressionForExternalReferences(expression);
             }
-            createdBands = createBands(targetProduct, getCompatibleProducts(), getExpression(), getBandName(), saveExpressionOnly, this::setBandProperties);
+            createdBands = createBands(targetProduct, getCompatibleProducts(), expression, getBandName(), saveExpressionOnly, this::setBandProperties);
         } catch (ParseException | IllegalArgumentException e) {
             String errorMessage = Bundle.CTL_BandMathsDialog_ErrBandNotCreated() + e.getMessage();
             Dialogs.showError(Bundle.CTL_BandMathsDialog_Title() + " - Error", errorMessage);

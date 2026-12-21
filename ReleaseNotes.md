@@ -2,6 +2,7 @@ Release Notes - Sentinel Application Platform
 =============================================
 
 # New in SNAP 15.0.0
+    [SNAP-4401] Integrate Binning updates suggested by PML
     [SNAP-4338] Add spectral noise reduction filter
     [SNAP-4336] Add GeoPackage format to spectral library IO formats
     [SNAP-3849] OutOfMemory exception when exporting pixel info to clipboard
