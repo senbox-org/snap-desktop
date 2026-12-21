@@ -153,6 +153,7 @@ public class ExpressionPane extends JPanel {
     private List<String> history;
     private int historyIndex;
     private boolean emptyExpressionAllowed;
+    private boolean vectorExpressionsAllowed;
 
     static {
         List<Function> functions = Functions.getAll();
@@ -203,6 +204,15 @@ public class ExpressionPane extends JPanel {
 
     public boolean isEmptyExpressionAllowed() {
         return emptyExpressionAllowed;
+    }
+
+    public void setVectorExpressionsAllowed(boolean allowed) {
+        vectorExpressionsAllowed = allowed;
+        checkCode();
+    }
+
+    protected boolean areVectorExpressionsAllowed() {
+        return vectorExpressionsAllowed;
     }
 
     public void updateCodeHistory() {
@@ -725,7 +735,11 @@ public class ExpressionPane extends JPanel {
             if (parser != null) {
                 try {
                     Term term = parser.parse(code);
-                    if (term != null && !BandArithmetic.areRastersEqualInSize(term)) {
+                    if (term != null && term.isV() && !vectorExpressionsAllowed) {
+                        lastErrorMessage = "Vector expressions are not supported here.";
+                        message = lastErrorMessage;
+                        foreground = warnMsgColor;
+                    } else if (term != null && !BandArithmetic.areRastersEqualInSize(term)) {
                         message = "Referenced rasters must all be of the same size";
                         foreground = warnMsgColor;
                     } else if (term == null || !booleanExpressionPreferred || term.isB()) {

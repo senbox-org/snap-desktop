@@ -68,6 +68,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.prefs.Preferences;
 
 import static org.esa.snap.rcp.SnapApp.SelectionSourceHint.EXPLORER;
@@ -142,73 +143,96 @@ class BandMathsDialog extends ModalDialog {
 
     @Override
     protected void onOK() {
-        final String validMaskExpression;
-
-        int width = targetProduct.getSceneRasterWidth();
-        int height = targetProduct.getSceneRasterHeight();
         String expression = getExpression();
-        RasterDataNode prototypeRasterDataNode = null;
-
+        final List<Band> createdBands;
         try {
-            Product[] products = getCompatibleProducts();
-            int defaultProductIndex = Arrays.asList(products).indexOf(targetProduct);
-            validMaskExpression = BandArithmetic.getValidMaskExpression(expression, products, defaultProductIndex, null);
-            final RasterDataNode[] refRasters = BandArithmetic.getRefRasters(expression, products, defaultProductIndex);
-            if (refRasters.length > 0) {
-                prototypeRasterDataNode = refRasters[0];
-                width = prototypeRasterDataNode.getRasterWidth();
-                height = prototypeRasterDataNode.getRasterHeight();
+            if (saveExpressionOnly) {
+                checkExpressionForExternalReferences(expression);
             }
-        } catch (ParseException e) {
+            createdBands = createBands(targetProduct, getCompatibleProducts(), expression, getBandName(), saveExpressionOnly, this::setBandProperties);
+        } catch (ParseException | IllegalArgumentException e) {
             String errorMessage = Bundle.CTL_BandMathsDialog_ErrBandNotCreated() + e.getMessage();
             Dialogs.showError(Bundle.CTL_BandMathsDialog_Title() + " - Error", errorMessage);
-            hide();
             return;
         }
 
-        Band band;
-        if (saveExpressionOnly) {
-            band = new VirtualBand(getBandName(), ProductData.TYPE_FLOAT32, width, height, expression);
-            setBandProperties(band, validMaskExpression);
-        } else {
-            band = new Band(getBandName(), ProductData.TYPE_FLOAT32, width, height);
-            setBandProperties(band, null);
-        }
-
         ProductNodeGroup<Band> bandGroup = targetProduct.getBandGroup();
-        bandGroup.add(band);
-
-        if (prototypeRasterDataNode != null) {
-            ProductUtils.copyImageGeometry(prototypeRasterDataNode, band, false);
-        }
-
-        if (saveExpressionOnly) {
-            checkExpressionForExternalReferences(expression);
-        } else {
-            if (validMaskExpression != null && !validMaskExpression.isEmpty()) {
-                expression = "(" + validMaskExpression + ") ? (" + expression + ") : NaN";
-            }
-            band.setSourceImage(VirtualBand.createSourceImage(band, expression));
-        }
-
         UndoRedo.Manager undoManager = SnapApp.getDefault().getUndoManager(targetProduct);
-        if (undoManager != null) {
-            undoManager.addEdit(new UndoableProductNodeInsertion<>(bandGroup, band));
+        for (Band band : createdBands) {
+            if (undoManager != null) {
+                undoManager.addEdit(new UndoableProductNodeInsertion<>(bandGroup, band));
+            }
+            band.setModified(true);
         }
-
         hide();
-        band.setModified(true);
-        if (SnapApp.getDefault().getPreferences().getBoolean(PREF_KEY_AUTO_SHOW_NEW_BANDS, true)) {
-            OpenImageViewAction.openImageView(band);
-        }
-
-        if (generateUncertaintyBand) {
-            if (band instanceof VirtualBand) {
-                VirtualBand virtualBand = (VirtualBand) band;
-                PropagateUncertaintyAction uncertaintyAction = new PropagateUncertaintyAction(virtualBand);
+        for (Band band : createdBands) {
+            if (SnapApp.getDefault().getPreferences().getBoolean(PREF_KEY_AUTO_SHOW_NEW_BANDS, true)) {
+                OpenImageViewAction.openImageView(band);
+            }
+            if (generateUncertaintyBand && band instanceof VirtualBand) {
+                PropagateUncertaintyAction uncertaintyAction = new PropagateUncertaintyAction((VirtualBand) band);
                 uncertaintyAction.actionPerformed(null);
             }
         }
+    }
+
+    static List<Band> createBands(Product targetProduct, Product[] products, String inputExpression,
+                                  String baseName, boolean virtual, BiConsumer<Band, String> properties) throws ParseException {
+        final List<String> expressions;
+        final Term term;
+        final int defaultProductIndex = Math.max(0, Arrays.asList(products).indexOf(targetProduct));
+        final List<String> validMasks = new ArrayList<>();
+        final List<RasterDataNode> prototypes = new ArrayList<>();
+
+        term = BandArithmetic.parseExpression(inputExpression, products, defaultProductIndex);
+        expressions = BandArithmetic.getScalarExpressions(inputExpression, term);
+        Term[] components = term.isV() ? term.evalV(null) : new Term[]{term};
+
+        for (int i = 0; i < components.length; i++) {
+            String name = BandArithmetic.getTargetBandName(baseName, term, i);
+
+            if (targetProduct.containsRasterDataNode(name)) {
+                throw new IllegalArgumentException("A raster named '" + name + "' already exists.");
+            }
+
+            RasterDataNode[] refRasters = BandArithmetic.getRefRasters(components[i]);
+            prototypes.add(refRasters.length == 0 ? null : refRasters[0]);
+            validMasks.add(BandArithmetic.getValidMaskExpression(expressions.get(i), products, defaultProductIndex, null));
+        }
+
+        ProductNodeGroup<Band> bandGroup = targetProduct.getBandGroup();
+        List<Band> createdBands = new ArrayList<>();
+        try {
+            for (int i = 0; i < expressions.size(); i++) {
+                RasterDataNode prototype = prototypes.get(i);
+                int width = prototype == null ? targetProduct.getSceneRasterWidth() : prototype.getRasterWidth();
+                int height = prototype == null ? targetProduct.getSceneRasterHeight() : prototype.getRasterHeight();
+                String name = BandArithmetic.getTargetBandName(baseName, term, i);
+                String expression = expressions.get(i);
+                String validMask = validMasks.get(i);
+
+                Band band = virtual
+                        ? new VirtualBand(name, ProductData.TYPE_FLOAT32, width, height, expression)
+                        : new Band(name, ProductData.TYPE_FLOAT32, width, height);
+                properties.accept(band, virtual ? validMask : null);
+                bandGroup.add(band);
+                createdBands.add(band);
+
+                if (prototype != null) {
+                    ProductUtils.copyImageGeometry(prototype, band, false);
+                }
+                if (!virtual) {
+                    if (validMask != null && !validMask.isEmpty()) {
+                        expression = "(" + validMask + ") ? (" + expression + ") : NaN";
+                    }
+                    band.setSourceImage(VirtualBand.createSourceImage(band, expression));
+                }
+            }
+        } catch (RuntimeException e) {
+            createdBands.forEach(bandGroup::remove);
+            throw e;
+        }
+        return createdBands;
     }
 
     private void setBandProperties(Band band, String validMaskExpression) {
@@ -392,7 +416,7 @@ class BandMathsDialog extends ModalDialog {
 
         descriptor = container.getDescriptor(PROPERTY_NAME_BAND_NAME);
         descriptor.setDisplayName("Name");
-        descriptor.setDescription("The name for the new band.");
+        descriptor.setDescription("The name for the new band. For vectors, _1, _2, etc. are appended to this name.");
         descriptor.setNotEmpty(true);
         descriptor.setValidator(new ProductNodeNameValidator(targetProduct));
         String newBandName;
@@ -490,6 +514,7 @@ class BandMathsDialog extends ModalDialog {
             ProductExpressionPane pep = ProductExpressionPane.createGeneralExpressionPane(compatibleProducts,
                                                                                           targetProduct,
                                                                                           preferencesPropertyMap);
+            pep.setVectorExpressionsAllowed(true);
             pep.setCode(getExpression());
             int status = pep.showModalDialog(getJDialog(), "Band Maths Expression Editor");
             if (status == ModalDialog.ID_OK) {

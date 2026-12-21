@@ -114,6 +114,7 @@
         </tocitem>
         <tocitem text="Raster">
             <tocitem text="Band Maths" target="bandArithmetic"/>
+            <tocitem text="Band Math Vectors" target="bandMathVectors"/>
             <tocitem text="Band Maths Expression Editor" target="expressionEditor"/>
             <tocitem text="Filtered Band" target="createFilteredBand"/>
             <tocitem text="Convert Band" target="convertBand"/>
