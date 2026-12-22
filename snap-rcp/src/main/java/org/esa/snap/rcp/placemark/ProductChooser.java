@@ -52,11 +52,16 @@ public class ProductChooser extends ModalDialog {
 
     public ProductChooser(Window parent, String title, String helpID,
                           Product[] allProducts, Product[] selectedProducts) {
+        this(parent, title, helpID, allProducts, selectedProducts, true);
+    }
+
+    public ProductChooser(Window parent, String title, String helpID, Product[] allProducts,
+                          Product[] selectedProducts, boolean selectAtLeastOneProduct) {
         super(parent, title, ModalDialog.ID_OK_CANCEL, helpID);
         Guardian.assertNotNull("allProducts", allProducts);
         this.allProducts = allProducts;
         this.selectedProducts = selectedProducts;
-        selectAtLeastOneProduct = true;
+        this.selectAtLeastOneProduct = selectAtLeastOneProduct;
         if (this.selectedProducts == null) {
             this.selectedProducts = new Product[0];
         }

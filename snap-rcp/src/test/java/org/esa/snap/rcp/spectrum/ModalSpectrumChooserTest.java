@@ -5,12 +5,15 @@ import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.ui.product.spectrum.DisplayableSpectrum;
 import org.esa.snap.ui.product.spectrum.SpectrumBand;
+import org.esa.snap.ui.product.spectrum.SpectrumStrokeProvider;
 import org.junit.Test;
 
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
 import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.Dimension;
+import java.awt.GraphicsEnvironment;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -20,6 +23,72 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 public class ModalSpectrumChooserTest {
+
+    @Test
+    @STTM("SNAP-4235")
+    public void tenCollapsedSpectraFitWithoutScrollBars() throws Exception {
+        org.junit.Assume.assumeFalse(GraphicsEnvironment.isHeadless());
+        SwingUtilities.invokeAndWait(() -> {
+            DisplayableSpectrum[] spectra = new DisplayableSpectrum[10];
+            for (int i = 0; i < spectra.length; i++) {
+                spectra[i] = createSpectrum(true);
+                spectra[i].setLineStyle(SpectrumStrokeProvider.getStroke(0));
+            }
+            ModalSpectrumChooser chooser = new ModalSpectrumChooser(null, spectra);
+            JDialog dialog = chooser.getJDialog();
+            try {
+                dialog.pack();
+                JScrollPane pane = (JScrollPane) ((JPanel) chooser.getContent()).getComponent(0);
+                Dimension available = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds().getSize();
+                assertTrue(dialog.getWidth() <= available.width * 0.8);
+                assertTrue(dialog.getHeight() <= available.height * 0.8);
+                Dimension natural = pane.getPreferredSize();
+                if (natural.width <= pane.getWidth() && natural.height <= pane.getHeight()) {
+                    assertFalse(pane.getVerticalScrollBar().isVisible());
+                    assertFalse(pane.getHorizontalScrollBar().isVisible());
+                } else {
+                    assertTrue(dialog.getWidth() == (int) (available.width * 0.8)
+                            || dialog.getHeight() == (int) (available.height * 0.8));
+                }
+            } finally {
+                dialog.dispose();
+            }
+        });
+    }
+
+    @Test
+    @STTM("SNAP-4235")
+    public void keepsPreferredSizeWhenContentFits() {
+        Dimension available = new Dimension(1000, 800);
+        assertEquals(new Dimension(560, 145), ModalSpectrumChooser.calculatePreferredSize(
+                new Dimension(560, 145), available, 17, 15));
+        assertEquals(new Dimension(800, 640), ModalSpectrumChooser.calculatePreferredSize(
+                new Dimension(800, 640), available, 17, 15));
+    }
+
+    @Test
+    @STTM("SNAP-4235")
+    public void limitsHeightAndReservesSpaceForVerticalScrollBar() {
+        assertEquals(new Dimension(617, 640), ModalSpectrumChooser.calculatePreferredSize(
+                new Dimension(600, 3000), new Dimension(1000, 800), 17, 15));
+    }
+
+    @Test
+    @STTM("SNAP-4235")
+    public void limitsWidthAndReservesSpaceForHorizontalScrollBar() {
+        assertEquals(new Dimension(800, 415), ModalSpectrumChooser.calculatePreferredSize(
+                new Dimension(1200, 400), new Dimension(1000, 800), 17, 15));
+    }
+
+    @Test
+    @STTM("SNAP-4235")
+    public void limitsBothDimensionsEvenWhenScrollBarsNeedExtraSpace() {
+        Dimension available = new Dimension(1000, 800);
+        assertEquals(new Dimension(800, 640), ModalSpectrumChooser.calculatePreferredSize(
+                new Dimension(790, 1000), available, 17, 15));
+        assertEquals(new Dimension(800, 640), ModalSpectrumChooser.calculatePreferredSize(
+                new Dimension(1200, 630), available, 17, 15));
+    }
 
     @Test
     @STTM("SNAP-4235")

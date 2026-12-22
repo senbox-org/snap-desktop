@@ -89,9 +89,26 @@ public class ModalSpectrumChooser extends ModalDialog {
         spectraScrollPane.setWheelScrollingEnabled(true);
         spectraScrollPane.getHorizontalScrollBar().setUnitIncrement(20);
         spectraScrollPane.getVerticalScrollBar().setUnitIncrement(20);
-        spectraScrollPane.setPreferredSize(new Dimension(spectraScrollPane.getPreferredSize().width, 180));
         content.add(spectraScrollPane, BorderLayout.CENTER);
         setContent(content);
+
+        // Measure the whole dialog, including window decorations and the button bar.
+        JDialog dialog = getJDialog();
+        dialog.pack();
+        Dimension available = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds().getSize();
+        dialog.setPreferredSize(calculatePreferredSize(dialog.getSize(), available,
+                spectraScrollPane.getVerticalScrollBar().getPreferredSize().width,
+                spectraScrollPane.getHorizontalScrollBar().getPreferredSize().height));
+    }
+
+    static Dimension calculatePreferredSize(Dimension preferred, Dimension available,
+                                            int verticalBarWidth, int horizontalBarHeight) {
+        int maxWidth = (int) (available.width * 0.8);
+        int maxHeight = (int) (available.height * 0.8);
+        // Leave room for a scrollbar without forcing a second one on the other axis.
+        int width = preferred.width + (preferred.height > maxHeight ? verticalBarWidth : 0);
+        int height = preferred.height + (preferred.width > maxWidth ? horizontalBarHeight : 0);
+        return new Dimension(Math.min(width, maxWidth), Math.min(height, maxHeight));
     }
 
     private JPanel initSpectraPanel() {
@@ -102,16 +119,32 @@ public class ModalSpectrumChooser extends ModalDialog {
         _spectraPanelLayout.setColumnWeightX(0, 0.0);
         _spectraPanelLayout.setColumnWeightX(1, 0.0);
         _spectraPanelLayout.setTablePadding(3, 3);
+//        _spectraPanelLayout.setColumnPadding(2, new Insets(0, 0, 3, 3));
+//        _spectraPanelLayout.setCellPadding(0, 2, new Insets(3, 0, 3, 10));
+
+        for (int col = 0; col < 8; col++) {
+            _spectraPanelLayout.setCellPadding(0, col, new Insets(3, 0, 3, 0));
+            _spectraPanelLayout.setCellFill(0, col, TableLayout.Fill.BOTH);
+        }
 
         final JPanel spectraPanel = new JPanel(_spectraPanelLayout);
-        spectraPanel.add(new JLabel(""));
-        spectraPanel.add(new JLabel(""));
-        spectraPanel.add(new JLabel("Spectrum Name"));
-        spectraPanel.add(new JLabel("Unit"));
-        spectraPanel.add(new JLabel("Color"));
-        spectraPanel.add(new JLabel("Line Style"));
-        spectraPanel.add(new JLabel("Symbol"));
-        spectraPanel.add(new JLabel("Symbol Size"));
+//        spectraPanel.add(new JLabel(""));
+//        spectraPanel.add(new JLabel(""));
+//        spectraPanel.add(new JLabel("Spectrum Name"));
+//        spectraPanel.add(new JLabel("Unit"));
+//        spectraPanel.add(new JLabel("Color"));
+//        spectraPanel.add(new JLabel("Line Style"));
+//        spectraPanel.add(new JLabel("Symbol"));
+//        spectraPanel.add(new JLabel("Symbol Size"));
+
+        spectraPanel.add(createHeaderLabel(" ", false));
+        spectraPanel.add(createHeaderLabel(" ", false));
+        spectraPanel.add(createHeaderLabel("Spectrum Name", true));
+        spectraPanel.add(createHeaderLabel("Unit", true));
+        spectraPanel.add(createHeaderLabel("Color", true));
+        spectraPanel.add(createHeaderLabel("Line Style", true));
+        spectraPanel.add(createHeaderLabel("Symbol", true));
+        spectraPanel.add(createHeaderLabel("Symbol Size", false));
 
         for (int spectrumIndex = 0; spectrumIndex < _spectra.length; spectrumIndex++) {
             JCheckBox spectrumCheckBox = new JCheckBox();
@@ -130,6 +163,17 @@ public class ModalSpectrumChooser extends ModalDialog {
         spectraPanel.add(verticalSpacer);
         spectraPanel.updateUI();
         return spectraPanel;
+    }
+
+    private static JLabel createHeaderLabel(String text, boolean rightBorder) {
+        JLabel label = new JLabel(text);
+
+        label.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, rightBorder ? 1 : 0, Color.BLACK),
+                BorderFactory.createEmptyBorder(0, 3, 2, 3)
+        ));
+
+        return label;
     }
 
     private void addSpectrumComponentsToSpectraPanel(int spectrumIndex, JPanel spectraPanel, JCheckBox spectrumSelectedCheckBox) {
@@ -152,7 +196,7 @@ public class ModalSpectrumChooser extends ModalDialog {
         colorComboBox.addPropertyChangeListener(
                 propertyName,
                 evt -> spectrum.setColor(colorComboBox.getSelectedColor()));
-        colorComboBox.setPreferredSize(new Dimension(30, 20));
+        colorComboBox.setPreferredSize(new Dimension(50, 20));
         spectraPanel.add(colorComboBox);
 
         final ImageIcon strokeIcon;

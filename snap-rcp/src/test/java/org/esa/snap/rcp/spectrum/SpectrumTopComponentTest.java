@@ -28,7 +28,10 @@ public class SpectrumTopComponentTest {
         Product fourth = new Product("fourth", "test", 1, 1);
         List<Product> all = List.of(primary, second, third, fourth);
         when(component.getCurrentProduct()).thenReturn(primary);
-        when(component.getSecondaryProducts()).thenReturn(List.of(second, third, fourth));
+        SpectrumProductSelection selection = new SpectrumProductSelection();
+        selection.setPrimaryProduct(primary);
+        selection.applySelection(all.subList(1, 4), all.subList(1, 4));
+        when(component.getProductSelection()).thenReturn(selection);
         when(component.showSecondaryProductSpectra()).thenReturn(true);
         when(component.getDisplayedProducts()).thenCallRealMethod();
         doCallRealMethod().when(component).selectSecondaryProduct();
@@ -51,10 +54,12 @@ public class SpectrumTopComponentTest {
         Product secondary = new Product("secondary", "test", 1, 1);
         when(component.getDisplayedProducts()).thenCallRealMethod();
         when(component.showSecondaryProductSpectra()).thenReturn(true);
-        when(component.getSecondaryProducts()).thenReturn(List.of(secondary, primary));
+        SpectrumProductSelection selection = new SpectrumProductSelection();
+        when(component.getProductSelection()).thenReturn(selection);
 
         assertTrue(component.getDisplayedProducts().isEmpty());
-        when(component.getCurrentProduct()).thenReturn(primary);
+        selection.setPrimaryProduct(primary);
+        selection.applySelection(List.of(secondary), List.of(secondary));
         assertEquals(List.of(primary, secondary), component.getDisplayedProducts());
     }
 }

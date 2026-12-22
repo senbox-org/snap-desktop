@@ -19,7 +19,6 @@ import com.bc.ceres.glayer.support.ImageLayer;
 import com.bc.ceres.multilevel.MultiLevelModel;
 import eu.esa.snap.core.datamodel.group.BandGroupsManager;
 import org.esa.snap.core.datamodel.*;
-import org.esa.snap.core.util.FeatureUtils;
 import org.esa.snap.rcp.SnapApp;
 import org.esa.snap.rcp.actions.help.HelpAction;
 import org.esa.snap.rcp.placemark.PlacemarkUtils;
@@ -70,13 +69,12 @@ public class SpectrumTopComponent extends ToolTopComponent {
     public static final String ID = SpectrumTopComponent.class.getName();
 
     private static final String SUPPRESS_MESSAGE_KEY = "plugin.spectrum.tip";
-    private static final float EPSILON_FOR_PRODUCT_COMPATIBILITY_TEST = 1e-8f;
 
     private boolean wasOpenedBefore = false;
 
     private final Map<Product, ProductSpectra> productToSpectraMap = new HashMap<>();
-    private final List<Product> secondaryProducts = new ArrayList<>();
-    private final Map<Product, Geometry> productIntersection = new HashMap<>();
+    private final SpectrumProductSelection productSelection = new SpectrumProductSelection();
+    private final Set<Product> observedProducts = new HashSet<>();
 
     private final ProductNodeListenerAdapter productNodeHandler;
     private final PinSelectionChangeListener pinSelectionChangeListener;
@@ -92,7 +90,6 @@ public class SpectrumTopComponent extends ToolTopComponent {
 
     private boolean tipShown;
     private ProductSceneView currentView;
-    private Product currentProduct;
     private ChartPanel chartPanel;
     private ChartHandler chartHandler;
 
@@ -148,15 +145,15 @@ public class SpectrumTopComponent extends ToolTopComponent {
     }
 
     Product getCurrentProduct() {
-        return currentProduct;
+        return productSelection.getPrimaryProduct();
     }
 
     ProductSceneView getCurrentView() {
         return currentView;
     }
 
-    List<Product> getSecondaryProducts() {
-        return secondaryProducts;
+    SpectrumProductSelection getProductSelection() {
+        return productSelection;
     }
 
     ChartUpdater.ChartUpdaterContext createChartUpdaterContext() {
@@ -196,27 +193,36 @@ public class SpectrumTopComponent extends ToolTopComponent {
     }
 
     private void setCurrentProduct(Product product) {
-        if (currentProduct != product) {
-            Product oldProduct = currentProduct;
-            currentProduct = product;
-            if (oldProduct != null && !secondaryProducts.contains(oldProduct)) {
-                oldProduct.removeProductNodeListener(productNodeHandler);
-            }
-            if (currentProduct != null && !secondaryProducts.contains(currentProduct)) {
-                currentProduct.addProductNodeListener(productNodeHandler);
-            }
-            if (currentProduct == null) {
+        if (getCurrentProduct() != product) {
+            productSelection.setPrimaryProduct(product);
+            updateProductNodeListeners();
+            if (product == null) {
                 chartHandler.setEmptyPlot();
             }
-            updateUIState();
         }
+    }
+
+    private void updateProductNodeListeners() {
+        List<Product> products = productSelection.getDisplayedProducts(true);
+        for (Product previous : observedProducts) {
+            if (!products.contains(previous)) {
+                previous.removeProductNodeListener(productNodeHandler);
+            }
+        }
+        for (Product product : products) {
+            if (!observedProducts.contains(product)) {
+                product.addProductNodeListener(productNodeHandler);
+            }
+        }
+        observedProducts.clear();
+        observedProducts.addAll(products);
     }
 
     void updateUIState() {
         boolean hasView = currentView != null;
-        boolean hasProduct = currentProduct != null;
+        boolean hasProduct = getCurrentProduct() != null;
         boolean hasSelectedPins = hasView && currentView.getSelectedPins().length > 0;
-        boolean hasPins = hasProduct && currentProduct.getPinGroup().getNodeCount() > 0;
+        boolean hasPins = hasProduct && getCurrentProduct().getPinGroup().getNodeCount() > 0;
         filterButton.setEnabled(hasProduct);
         showSpectrumForCursorButton.setEnabled(hasView);
         showSpectraForSelectedPinsButton.setEnabled(hasSelectedPins);
@@ -229,35 +235,8 @@ public class SpectrumTopComponent extends ToolTopComponent {
     }
 
     private void updateSecondaryProductButtonState() {
-        if (currentProduct == null) {
-            clearSecondaryProducts();
-            clearProductIntersections();
-            showSecondaryProductSpectrumButton.setEnabled(false);
-            return;
-        }
-        Product[] products = productManager.getProducts();
-        Geometry primGeometry = null;
-        for (Product product : products) {
-            if (currentProduct == product) {
-                continue;
-            }
-            if (currentProduct.isCompatibleProduct(product, EPSILON_FOR_PRODUCT_COMPATIBILITY_TEST)) {
-                showSecondaryProductSpectrumButton.setEnabled(true);
-                return;
-            }
-
-            if (primGeometry == null) {
-                primGeometry = FeatureUtils.createGeoBoundaryPolygon(currentProduct);
-            }
-            final Geometry secGeometry = FeatureUtils.createGeoBoundaryPolygon(product);
-            final Geometry intersection = secGeometry.intersection(primGeometry);
-
-            if (intersection != null && intersection.getArea() > 0) {
-                showSecondaryProductSpectrumButton.setEnabled(true);
-                return;
-            }
-        }
-        showSecondaryProductSpectrumButton.setEnabled(false);
+        showSecondaryProductSpectrumButton.setEnabled(getCurrentProduct() != null
+                && productSelection.hasCompatibleProducts(productManager.getProducts()));
     }
 
     void setPrepareForUpdateMessage() {
@@ -448,14 +427,14 @@ public class SpectrumTopComponent extends ToolTopComponent {
             @Override
             public void productRemoved(ProductManager.Event event) {
                 final Product removedProduct = event.getProduct();
-                if (currentProduct == removedProduct) {
+                if (getCurrentProduct() == removedProduct) {
                     chartPanel.getChart().getXYPlot().setDataset(null);
                     setCurrentView(null);
                     setCurrentProduct(null);
                 }
                 productToSpectraMap.remove(removedProduct);
-                removedProduct.removeProductNodeListener(productNodeHandler);
-                secondaryProducts.remove(removedProduct);
+                productSelection.removeProduct(removedProduct);
+                updateProductNodeListeners();
                 PlacemarkGroup pinGroup = removedProduct.getPinGroup();
                 for (int i = 0; i < pinGroup.getNodeCount(); i++) {
                     chartHandler.removePinInformation(pinGroup.get(i));
@@ -463,7 +442,11 @@ public class SpectrumTopComponent extends ToolTopComponent {
                 for (Band band : removedProduct.getBands()) {
                     chartHandler.removeBandInformation(band);
                 }
-                updateUIState();
+                if (currentView != null) {
+                    recreateChart();
+                } else {
+                    updateUIState();
+                }
             }
         });
 
@@ -479,96 +462,42 @@ public class SpectrumTopComponent extends ToolTopComponent {
     }
 
     Geometry getProductIntersection(Product product) {
-        return productIntersection.get(product);
-    }
-
-    void clearProductIntersections() {
-        productIntersection.clear();
-        chartHandler.clearPositionCaches();
-    }
-
-    private void clearSecondaryProducts() {
-        for (Product secondary : secondaryProducts) {
-            if (secondary != currentProduct) {
-                secondary.removeProductNodeListener(productNodeHandler);
-            }
-        }
-        secondaryProducts.clear();
+        return productSelection.getProductIntersection(product);
     }
 
     void selectSecondaryProduct() {
-        clearProductIntersections();
         if (getCurrentProduct() == null) {
-            clearSecondaryProducts();
             return;
         }
         if (!showSecondaryProductSpectra()) {
             recreateChart();
             return;
         }
-        final Geometry primGeometry = FeatureUtils.createGeoBoundaryPolygon(currentProduct);
-        final ArrayList<Product> compatibleProducts = new ArrayList<>();
-        for (Product product : productManager.getProducts()) {
-            if (currentProduct == product) {
-                continue;
-            }
-            if (currentProduct.isCompatibleProduct(product, EPSILON_FOR_PRODUCT_COMPATIBILITY_TEST)) {
-                compatibleProducts.add(product);
-                continue;
-            }
-            final Geometry secGeometry = FeatureUtils.createGeoBoundaryPolygon(product);
-            final Geometry intersection = secGeometry.intersection(primGeometry);
 
-            if (intersection != null && intersection.getArea() > 0) {
-                compatibleProducts.add(product);
-                productIntersection.put(product, intersection);
-            }
+        List<Product> offered = productSelection.getCompatibleProducts(productManager.getProducts());
+        if (offered.isEmpty()) {
+            showSecondaryProductSpectrumButton.setSelected(false);
+            return;
         }
-        int numCompProducts = compatibleProducts.size();
-        Product[] selectedProducts = new Product[0];
-        if (numCompProducts == 0) {
-            // nothing to do
-        } else if (numCompProducts == 1) {
-            selectedProducts = compatibleProducts.toArray(new Product[0]);
-        } else {
-            final ProductChooser chooser = new ProductChooser(SnapApp.getDefault().getMainFrame(),
-                    "Choose Secondary Product",
-                    this.getHelpCtx().getHelpID(),
-                    compatibleProducts.toArray(new Product[0]),
-                    secondaryProducts.toArray(new Product[0]));
-            int showValue = chooser.show();
-            if (ModalDialog.ID_OK == showValue) {
-                selectedProducts = chooser.getSelectedProducts();
-            }
+        ProductChooser chooser = new ProductChooser(SnapApp.getDefault().getMainFrame(),
+                "Choose Secondary Product", getHelpCtx().getHelpID(), offered.toArray(Product[]::new),
+                productSelection.getSecondaryProducts().toArray(Product[]::new), false);
+        if (chooser.show() != ModalDialog.ID_OK) {
+            showSecondaryProductSpectrumButton.setSelected(false);
+            return;
         }
 
-        showSecondaryProductSpectrumButton.setSelected(selectedProducts.length > 0);
-        clearSecondaryProducts();
-        secondaryProducts.addAll(Arrays.asList(selectedProducts));
-        for (Product selectedProduct : selectedProducts) {
-            if (selectedProduct != currentProduct) {
-                selectedProduct.addProductNodeListener(productNodeHandler);
-            }
-        }
+        List<Product> checked = Arrays.asList(chooser.getSelectedProducts());
+        productSelection.applySelection(offered, checked);
+        showSecondaryProductSpectrumButton.setSelected(!checked.isEmpty());
+        chartHandler.clearPositionCaches();
+        updateProductNodeListeners();
         setUpSpectra();
         recreateChart();
     }
 
     List<Product> getDisplayedProducts() {
-        Product primary = getCurrentProduct();
-        if (primary == null) {
-            return List.of();
-        }
-        List<Product> displayed = new ArrayList<>();
-        displayed.add(primary);
-        if (showSecondaryProductSpectra()) {
-            for (Product secondary : getSecondaryProducts()) {
-                if (secondary != primary) {
-                    displayed.add(secondary);
-                }
-            }
-        }
-        return displayed;
+        return getProductSelection().getDisplayedProducts(showSecondaryProductSpectra());
     }
 
     private void selectSpectralBands() {
@@ -611,8 +540,8 @@ public class SpectrumTopComponent extends ToolTopComponent {
     Placemark[] getDisplayedPins() {
         if (showSpectraForSelectedPinsButton.isSelected() && currentView != null) {
             return currentView.getSelectedPins();
-        } else if (showSpectraForAllPinsButton.isSelected() && currentProduct != null) {
-            ProductNodeGroup<Placemark> pinGroup = currentProduct.getPinGroup();
+        } else if (showSpectraForAllPinsButton.isSelected() && getCurrentProduct() != null) {
+            ProductNodeGroup<Placemark> pinGroup = getCurrentProduct().getPinGroup();
             return pinGroup.toArray(new Placemark[pinGroup.getNodeCount()]);
         } else {
             return new Placemark[0];
@@ -624,26 +553,22 @@ public class SpectrumTopComponent extends ToolTopComponent {
             return;
         }
 
-        setUpSpectra(currentProduct);
-
-        for (Product secondaryProduct : secondaryProducts) {
-            if (secondaryProduct != currentProduct) {
-                setUpSpectra(secondaryProduct);
-            }
+        for (Product product : productSelection.getDisplayedProducts(true)) {
+            setUpSpectra(product);
         }
     }
 
     void setUpSpectra(Product product) {
-        if (product == null || (product != currentProduct && !secondaryProducts.contains(product))) {
+        if (!observedProducts.contains(product)) {
             return;
         }
         ProductSpectra spectra = productToSpectraMap.computeIfAbsent(product, ProductSpectra::new);
         String rasterName = currentView == null ? null : currentView.getRaster().getName();
-        spectra.update(bandGroupsManager.getGroupsMatchingProduct(product), rasterName, product == currentProduct);
+        spectra.update(bandGroupsManager.getGroupsMatchingProduct(product), rasterName, product == getCurrentProduct());
     }
 
     DisplayableSpectrum[] getAllSpectra() {
-        ProductSpectra spectra = productToSpectraMap.get(currentProduct);
+        ProductSpectra spectra = productToSpectraMap.get(getCurrentProduct());
         if (currentView == null || spectra == null) {
             return new DisplayableSpectrum[0];
         }
