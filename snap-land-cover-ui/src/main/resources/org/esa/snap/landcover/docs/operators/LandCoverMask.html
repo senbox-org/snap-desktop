@@ -25,6 +25,7 @@
     <li>Source bands: The choice of bands to apply the mask to.</li>
     <li>Land cover band: The choice of land cover band found in the source product.</li>
     <li>Valid land cover classes: The classes to use to determine which pixels to include.</li>
+    <li>Valid pixel expression (graphs and the command line only, when no classes are given): a condition that is true for the pixels to keep, e.g. <code>land_cover == 210</code>. Up to SNAP 14 the expression gave the output value itself, e.g. <code>land_cover == 210 ? band : -9999</code>. Such an expression is now refused: give only the condition.</li>
     <li>Include all other band: Pass through all other bands from the source product to the target product without applying the mask to unselected bands.</li>
 </ol>
 <p></p>

@@ -20,6 +20,7 @@ import com.bc.ceres.binding.dom.XppDomElement;
 import com.bc.ceres.core.ProgressMonitor;
 import com.thoughtworks.xstream.io.xml.xppdom.XppDom;
 import org.esa.snap.core.gpf.GPF;
+import org.esa.snap.core.gpf.OperatorCancelException;
 import org.esa.snap.core.gpf.OperatorSpi;
 import org.esa.snap.core.gpf.OperatorSpiRegistry;
 import org.esa.snap.core.gpf.annotations.OperatorMetadata;
@@ -31,6 +32,7 @@ import org.esa.snap.core.util.io.SnapFileFilter;
 import org.esa.snap.engine_utilities.gpf.ReaderUtils;
 import org.esa.snap.graphbuilder.gpf.ui.OperatorUI;
 import org.esa.snap.graphbuilder.gpf.ui.OperatorUIRegistry;
+import org.esa.snap.graphbuilder.gpf.ui.UIValidation;
 import org.esa.snap.rcp.util.Dialogs;
 
 import java.io.*;
@@ -39,6 +41,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.logging.Level;
 
 public class GraphExecuter extends Observable {
@@ -346,6 +349,27 @@ public class GraphExecuter extends Observable {
         return false;
     }
 
+    /**
+     * Lets the operator UIs check their parameters, once the graph is initialised (they then know their source products).
+     * The readers and writers are left out: the dialogs that use this set their files.
+     *
+     * @return the errors, one per line; empty if there are none
+     */
+    public String getParameterErrors() {
+        final StringBuilder errors = new StringBuilder();
+        for (GraphNode node : getGraphNodes()) {
+            final String operator = node.getOperatorName();
+            if (operator.equals("Read") || operator.equals("Write") || operator.equals("ProductSet-Reader")) {
+                continue;
+            }
+            final UIValidation validation = node.validateParameterMap();
+            if (validation.getState() == UIValidation.State.ERROR) {
+                errors.append(errors.length() > 0 ? "\n" : "").append(node.getID()).append(": ").append(validation.getMsg());
+            }
+        }
+        return errors.toString();
+    }
+
     public static String messageOf(final Throwable e) {
         final String msg = e.getMessage();
         if (msg != null && !msg.isEmpty()) {
@@ -423,10 +447,24 @@ public class GraphExecuter extends Observable {
         }
         try {
             processor.executeGraph(graphContext, pm);
+        } catch (RuntimeException e) {
+            // an operator that notices the cancellation itself throws; another error is a failure also after a cancel
+            if (!pm.isCanceled() || !isCancellation(e)) {
+                throw e;
+            }
         } finally {
             executing.set(false);
         }
         return pm.isCanceled() ? ExecutionStatus.CANCELLED : ExecutionStatus.COMPLETED;
+    }
+
+    private static boolean isCancellation(final Throwable error) {
+        for (Throwable e = error; e != null; e = e.getCause()) {
+            if (e instanceof OperatorCancelException || e instanceof CancellationException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public File[] getPotentialOutputFiles() {

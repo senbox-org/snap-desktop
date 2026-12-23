@@ -412,6 +412,9 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
     private void doProcessing() {
         clonedFileList = null;      // always re-clone for a run
         if (validateAllNodes()) {
+            if (!confirmParameterErrors()) {
+                return;
+            }
 
             SystemUtils.freeAllMemory();
 
@@ -431,6 +434,17 @@ public class BatchGraphDialog extends ModelessDialog implements GraphDialog, Lab
             if (statusLabel.getText() != null && !statusLabel.getText().isEmpty())
                 showErrorDialog(statusLabel.getText());
         }
+    }
+
+    /**
+     * Asks before a run with parameters that an operator UI reports as wrong, e.g. nothing selected where the operator
+     * then uses a default. They don't stop the run: the graph is valid for its operators, and some UIs are stricter
+     * (e.g. that of BandMaths does not know the variables of a graph).
+     */
+    private boolean confirmParameterErrors() {
+        final String errors = graphExecutorList.get(0).getParameterErrors();
+        return errors.isEmpty() || Dialogs.requestDecision(baseTitle, "Please check the parameters:\n\n" + errors +
+                "\n\nRun anyway?", false, null) == Dialogs.Answer.YES;
     }
 
     public void notifyProgressStart() {
