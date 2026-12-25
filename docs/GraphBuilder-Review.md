@@ -408,3 +408,198 @@ because it blocked the headless SubsetUI test).
   Quantization saves without validation, TargetUI trailing-space names, PixEx `${startDate}` placeholders.
 - Build note: a local `E:\cache\.m2` snapshot of `snap-core` (2026-12-16, remote) lacked its tests jar; it was
   fetched once with `mvn dependency:get` to run the module tests offline.
+
+## 10. Review round 4 (2026-12-24) and fixes
+
+Fourth adversarial pass on b3248baa7. The blockers had three root causes: operator UIs wrote their parameters before
+products were connected and so deleted them; UIs kept disposed products after a run; changes a UI makes itself when a
+product arrives were treated as edits of the user. The rule for operator UIs is now documented on
+`BaseOperatorUI.hasUsableSourceProducts()`: `updateParameters()` is also called without products or with disposed
+ones and must then keep the parameters that depend on them; what one product allows never replaces what was requested.
+
+| Area | Finding | Fix |
+|---|---|---|
+| Second run | Operator UIs validated against disposed products: Band Maths failed with "Undefined symbol", others lost settings | `GraphExecuter.hasStaleSourceProducts`: the graph is initialised before validating, and again after each run. `testSecondRun` |
+| gpt variables | `$output`, `$region` were overwritten as soon as a product arrived; a first edit was ignored; batch copies did not follow the tab | Kept elements are captured at load with the UI's state (`GraphNode.KeptParameters`, shared by the graphs of a batch). They are saved unchanged; a run asks whether to use the values shown in the tabs |
+| Batch | Copies were read from the graph file again; empty list ran; failed outputs not reported; existing targets overwritten silently; closing did not ask; progress and Cancel appeared late | `GraphExecuter.createBatchCopy`; list checked; outputs changed by a failed or cancelled run are reported; one question per run (overwrite all, skip, cancel); 100 progress steps per product, panel shown at the start |
+| Targets | Two Write nodes with the same target, or a target equal to an input, were processed | `GraphExecuter.findTargetConflict` (Graph Builder and Batch); the same check in `SingleOperatorDialog` |
+| Loading, saving | Duplicate node ids lost nodes; a `LinkageError` of a UI broke loading; any I/O error fell back to a non-atomic move | Rejected before the current graph is replaced; caught per tab; fallback only for `AtomicMoveNotSupportedException` |
+| Graphs with a header | Could not be saved (NullPointerException) and lost parameter values | snap-engine `HeaderSource`, `HeaderParameter`. `testWriteHeaderWithMissingAttributes` |
+| Unsaved changes | Clear, Load and Close discarded them without asking | Question if nodes, connections or parameters changed; choosing inputs and targets does not count |
+| Tabs during a run | Fields re-enabled themselves when a UI got its products | `EditLock` covers the tabs instead of disabling components |
+| Canvas | Nodes outside 1500 x 1000 were unreachable; graphs without positions were drawn in one spot | Canvas grows with the graph; simple layout by column |
+| Subset, Read, Write, Band Maths, generic UI | Regions, bands, reference band and names replaced by what a product allowed | Requests are kept; what a product cannot provide is an error. `OperatorUiLifecycleTest` |
+| Resample, Reproject | Requested sizes, reference band and geometry replaced or dropped per product (80 x 40 became 40 x 40; NullPointerException for a missing reference band) | Requests are kept and retried per product; AUTO codes are saved as such. `ResamplingReprojectionLifecycleTest` |
+| Reproject tab | Took 10 s and more to open: every EPSG system was created on the UI thread | snap-ui `CrsInfo` resolves names only when asked |
+| Quantization, Raster to vector, wizards, map | Band choice lost, intervals not loadable without a source, resources not released | `SourceBandBox`, `WizardPanel.dispose`. `SourceBandLifecycleTest`, `WizardMapPanelTest` |
+| Missing primitive parameters | Written as 0 or false | The operator's default is shown and written (`BaseOperatorUI.initializeOperatorUI`, revised in round 5) |
+
+Behaviour changes: a Subset or Read with bands that the product does not have stops with an error; a target name from
+a graph is no longer replaced by the source name (a batch still names per product); toolbox graphs without a
+primitive parameter now get the operator's default instead of 0 or false.
+
+## 11. Review round 5 (2026-12-24) and fixes
+
+Fifth adversarial pass, on the uncommitted round 4 changes (four reviewers: graph core, dialogs, source/target/subset
+UIs, resample/reproject/wizards). "R4" marks defects introduced by round 4.
+
+| Severity | Finding | Fix and test |
+|---|---|---|
+| Blocker, R4 | Computing the graph signature put `$output` back into an initialised graph, so the overwrite and target checks saw the variable and an existing file could be replaced without a question | `GraphNode.createConfiguration` has no side effects; `getGraphAsString` restores the configurations. `testDescribingTheGraphKeepsTheTarget` |
+| Blocker, older | Read followed by Subset failed if the BEAM-DIMAP input was already open in SNAP (`"input" is null`) | snap-engine `Band.isProductReaderDirectlyUsable`: false for a band copied from another product. `BandTest` |
+| Major, R4 | Read pixel regions larger than the product were no longer clipped and failed while reading | Clipped, with a warning. `readClipsThePixelRegion` |
+| Major, R4 | Closing while a run ended kept the graph context open | `onClose` calls `cancelAndRelease` after the questions |
+| Major, R4 | Closing during a run did not offer to save changes | The question follows the one about the run |
+| Major, R4 | Missing primitives: the tab showed 0 or false, the operator used its default | Defaults are set when the UI is initialised. `missingPrimitiveParametersGetTheirDefaults` |
+| Major, R4 | Canvas did not grow after loading a graph | `revalidate` in `refreshGraph` |
+| Major, R4 | A graph could be saved with two definitions of one thing, e.g. `referenceBand=$ref` and a width | `OperatorUI.getAlternativeParameters` / `isAlternativeChosen` (Read, Subset, Resample, Reproject). `testOnlyOneAlternativeIsWritten`, `testPlainValueNextToAVariableIsKept` |
+| Major | Loading a graph with a WKT CRS created every EPSG system on the UI thread | Found by its code; the list is collected once. `testReprojectShowsAPredefinedCrs` |
+| Major | Some predefined CRSs (EPSG:3032) cannot be formatted as WKT | Saved as code. `testReprojectWritesTheCodeOfAnUnformattableCrs` |
+| Major | A Resample node without a target size passed the validation | Error once a product is connected. `testResampleWithoutSizeIsAnError` |
+| Major, older | Options of a Read node without input were lost when the input was selected | Kept and applied to it. `readKeepsTheOptionsOfAGraphWithoutInput` |
+| Major, older | Subset region without reference band was moved to the first band of a multi-size product | Refers to the scene until the user selects a band. `subsetRegionOfTheSceneKeepsItsMeaning` |
+| Major, older | A tab that could not be created blocked validating, running and saving | The node keeps its configuration, without a UI |
+| Minor | Signature ignored all Read options; URLs as targets; partly positioned graphs; fixed names in batch copies; products withheld from a failing UI; fractional default resolution of Resample; progress of a failed batch product; no hint while the graph is prepared after a run; point and line regions in Subset; dialog leak of `GraphAction` | Fixed |
+
+### 11a. Remaining / not changed
+
+- `Subset` with a region and sub-sampling, and `collocateWith` of Reproject: fixed in round 6 (section 12).
+- An automatic target name saved in a graph is kept if another product is selected later.
+- A cancelled Mosaic batch in a wizard still reports the finished products, so Next continues with a part of them.
+- The dialog flows (close during a run, save question, second run, batch questions) were driven by scratch programs, not
+  by unit tests. The round 5 fixes themselves have not had an independent review.
+
+### 11b. Follow-up (SNAP-4409)
+
+- `DimapProductReader` (snap-engine) applies regions, polygons and sub-sampling. Before, `Read` with a region on
+  BEAM-DIMAP kept the size of the whole product and failed or read shifted pixels, also in gpt. A part of a product is
+  now a subset of the complete one, so like the output of `Subset` it has no file location. Regions are clipped to the
+  product; one that does not intersect it is an error. `DimapProductReaderSubsetTest`, `ReadOpRegionTest`.
+- The unused `MultiGraphDialog` was deleted.
+
+## 12. Review round 6 (2026-12-24) and fixes
+
+**Correction to 11b:** polygons on BEAM-DIMAP were only applied to the first tile. Fixed below.
+
+| Area | Problem | Fix | Test |
+|---|---|---|---|
+| Graph core | `initGraph` rewrote the graph that the EDT shows and saves | Product sets and sub-graphs are expanded in a copy; `GraphSnapshot` removed | `testInitialisationDoesNotChangeTheGraph` |
+| Sub-graphs | Nested sub-graphs were not expanded; their targets were not checked | Expanded up to 10 levels, self-inclusion is an error; inserted writers take part in all target checks | same, `testSubGraphContainingItself` |
+| Targets | Checks compared the `file` parameter, not what the writer creates (ENVI and PolSARPro folders, `.data`, default format) | `GraphExecuter.Target` | `testTargetConflicts`, `testExistingTargets` |
+| Variables | `$x,$y,$w,$h`, `${dir}/a` and repeated unknown elements were lost or refused; another format replaced `$output` | Kept until the parameter is edited | `testPartialVariablesAreKept`, `testOtherFormatKeepsTheTargetVariable` |
+| Batch | "Skip existing" overwrote targets if only some existed | A product with any existing target is skipped, missing ones are reported; "Skip existing" is the default button; long lists scroll | `testProductWithSomeTargetsIsReported`, `testLongMessagesAreScrolled` |
+| Graph Builder | "Yes, cancel processing" was ignored after "Cancel" at the save question; incomplete files were not named | Fixed | not tested |
+| Read | The size of the first product was saved as region | No region is written for the whole product; a requested region is saved as it is and clipped only for processing | `readWritesNoRegionForTheWholeProduct`, `readClipsThePixelRegion` |
+| Read | A product opened in SNAP became the input of a graph with a missing file | It must be selected | `readWaitsForTheUserToReplaceAMissingInput` |
+| Operator UIs | Missing parameters were written as empty elements, replacing the default | Left out; values cleared by the user are still written | `missingParametersAreLeftOut` |
+| Reproject | Wrong AUTO codes; CRS codes not shown; `crs` written with a second source; a custom size fixed the position of the first product | Fixed; such an output now starts at the upper left corner of each product, which the UI says | `testReprojectWritesAutoCodes`, `testReprojectShowsCodes`, `testReprojectWritesNoCrsForTwoSources`, `testCustomSizeIsKeptForOtherProducts` |
+| Quantization | An invalid row deleted all intervals | The last valid ones are kept | `testInvalidRowKeepsTheIntervals` |
+| snap-engine | Region with sub-sampling failed; polygons were applied to one tile only, or transposed for data in memory; regions of multi-size products | `ProductSubsetBuilder` computes a region per raster and applies polygons after reading | `DimapProductReaderSubsetTest`, `SubsetOpTest` |
+| snap-engine | `Read` and `Subset` failed for regions larger than the product | Clipped; an error if outside | `ReadOpRegionTest`, `SubsetOpTest` |
+
+### 12a. Remaining / not changed
+
+- Separate tickets: no question about unsaved graphs when SNAP exits; the Virtual Stack Coregistration UI blocks the EDT;
+  `CoregistrationUI` and `ReflectanceToRadianceUI` (optical toolbox) call `setDefaultValues()` after loading.
+
+- Minor: an unconnected new Resample node reopened from a file reports a missing target size; an invalid no-data value in Band
+  Maths erases the value.
+- For readers without metadata inspector, `Read` with a pixel region opens the product twice to get its size.
+- The round 6 fixes were reviewed in round 7 (section 13).
+
+## 13. Review round 7 (2026-12-24) and fixes
+
+Only the blocker and the major findings were fixed.
+
+| Area | Problem | Fix | Test |
+|---|---|---|---|
+| snap-engine, **blocker, from round 6** | TOPSAR-Split returned cropped or missing bands: its region is in the pixels of a swath but was read as a region of the scene | `ProductSubsetBuilder` applies a region to each raster as it is, as before round 6. Callers whose region refers to the scene (`SubsetOp`, `DimapProductReader`) call `createSceneSubsetDef`; `SubsetOp` only if all bands cover the scene | `testRegionOfASwathIsInItsOwnPixels`; S1A IW SLC compared with the committed engine |
+| snap-engine, from round 6 | Wrong scene size or geocoding if a raster is larger than the scene or only rasters without own geocoding are selected | The region of the scene is kept next to those of the rasters | `testSceneOfASubset...` |
+| `Subset` | Reference band and geographic region ignored that a raster of another size may use the geocoding of the scene | Such rasters are scaled | `testReferenceBandWithScaledRaster`, `testGeoRegionWithScaledRaster` |
+| snap-engine | Polygon edges depended on whether the data was in memory | One tolerance (0.75 pixels) | `testPolygonDoesNotDependOnWhereTheDataIs` |
+| `Read`, from round 6 | A region failed if a part of the file was open or the metadata inspector failed | Such sizes are not used | `ReadOpRegionTest` |
+| Targets | JP2, JPG, PNG, BMP, GIF and Snaphu targets were not recognised; a sub-graph could overwrite its own input | Recognised; readers of sub-graphs are inputs | `testTargetsOfImageAndSnaphuWriters`, `testInputOfASubGraphIsNotOverwritten` |
+| Dialogs | Outputs were looked for before the writers were closed; an error while closing was ignored (batch) or replaced the original one (Graph Builder) | `GraphExecuter.executeAndDispose`. `WriteOp` reports an `IOException` while closing a complete product, also in gpt; `GraphContext` disposes all operators in any case | `testOutputsThatAreWrittenWhenTheWriterIsClosed`, `testErrorIsReportedWhenDisposingFails`, `testFailureWhileClosingIsReported` |
+| Variables | `$dir/x.dim` was saved as an absolute path | `$name` in a path is a variable unless such a file or folder exists | `testVariablesInPathsAreKept` |
+| Reproject, from round 6 | Any second source was taken for `collocateWith`; a collocated graph saved before its products were known got a CRS | `OperatorUI.setSourceNames` | `testReprojectWritesTheCrsForAnUnrelatedSource`, `testReprojectWritesNoCrsForTwoSources` |
+| Quantization, Subset | "Run anyway" in Batch Processing used the last valid values instead of those shown | `OperatorUI.hasInvalidInput`: the batch does not start | `testInvalidInputOfTheTabs`, `subsetReportsInvalidInput` |
+| Default UI | Operators with an expression editor could not be saved or run (transient `SOURCE_PRODUCT` property) | Transient properties are not written | `transientPropertiesAreNotWritten` |
+| Subset tab | Saving added a reference band and the region 0,0,0,0, which changed the output of multi-size products | Written only if needed | `subsetWritesAnAutomaticReferenceBandOnlyWithARegion`, `testEmptyRegionIsTheCompleteProduct` |
+| Read tab | After closing the input in SNAP, the next opened product replaced it | It must be selected | `readKeepsItsOptionsWhenTheInputIsClosed` |
+
+### 13a. Remaining
+
+- Minor findings of round 7, not fixed: files can be dropped into a locked tab; mnemonics work in locked tabs; a run cancelled in its last
+  tile is reported as incomplete; long file names are cut off in the status line; format names are case-sensitive in the target checks;
+  results of ENVI, PolSARPro and Snaphu are not opened; ProductSet-Reader in a sub-graph is not expanded; an unusable geographic
+  region is dropped when saving; bands of another resolution may miss the outermost pixels of a region; large polygons are slow.
+- `SnaphuExport` and other operators that write files themselves are not part of the target checks.
+- `Subset` without a region of only low-resolution bands without own geocoding now has the size of the original scene: the former
+  size had a wrong geocoding.
+- No test covers the dialogs themselves; the round 7 fixes had no independent review and were not tried in the installed Desktop.
+
+## 14. Review round 8 (2026-12-24) and fixes
+
+An independent review of the round 7 fixes. It found no blocker. TOPSAR-Split still returns the same as the committed engine.
+
+| Area | Problem | Fix | Test |
+|---|---|---|---|
+| snap-engine, from round 7 | Two operators failing with the same exception while closing gave "Self-suppression not permitted" | `GraphContext` | `testAllWritersAreClosedIfTheyFail` |
+| snap-engine, from round 7 | In gpt an error while closing replaced the original one | `GraphProcessor` and `WriteOp` keep the first error | `testFailureWhileClosingDoesNotReplaceTheReason` |
+| `Write`, from round 7 | In a graph the product closed its writer first, so the error was only logged | `WriteOp` closes the writer before the product does | `testFailureWhileClosingIsReportedByAGraph` |
+| Subset tab, from round 7 | An automatic reference band was taken for a requested one at the next validation | The tab remembers which band it wrote itself | `subsetForgetsItsAutomaticReferenceBand` |
+| Subset | A region of NISAR frequency B had a wrong geolocation: its tie-point grids are in pixels of another raster | `ProductSubsetBuilder.alignTiePointGrids` | `testTiePointGridsOfAnotherRaster`; a real NISAR RSLC |
+| Subset | A pixel region on NISAR GCOV failed with an `ArrayIndexOutOfBoundsException` | The same fix | Two real NISAR GCOV; the committed engine fails |
+| `Read` | NetCDF readers ignored a region: full-size product with shifted data | The region is cut out of the complete product, also for other readers that ignore it | `NetCdfRegionTest`, `testPixelRegionForAReaderThatIgnoresIt` |
+| Subset | One raster outside the region (Sentinel-1 IW SLC) made everything fail | It is left out, with a warning in the log | `testRastersOutsideTheRegionAreLeftOut`; a real IW SLC |
+| Subset | Missing geocoding gave a `NullPointerException` (Sentinel-1 WV SLC) | A clear message, or only the rasters without geocoding are left out | `testMissingGeoCoding`; a real WV SLC |
+| Subset | Polygon edges were shifted by up to a pixel | Vertices are no longer truncated; a pixel belongs to the polygon if its centre is inside or less than half a pixel away (replaces the 0.75 pixels of round 7) | `testPixelsAtTheEdgeOfAPolygon` |
+| Quantization tab, from round 7 | Open-ended or overlapping intervals of a graph could not be processed in a batch | Unchanged intervals are accepted | `testUnusualIntervalsOfAGraphCanBeProcessed` |
+| Paths, from round 7 | `$` within a new name (`A$result.dim`) was taken for a variable | Only at the start of a name | `testVariablesInPathsAreKept` |
+
+The Maven tests of snap-desktop use the snap-engine jar of the local repository, not the branch. Until the engine branch is installed,
+also run them with the classes of the branch: the first problem above was only visible that way.
+
+### 14a. For separate tickets
+
+- One selected band that does not cover the scene makes `Subset` cut all others in their own pixels instead of those of the scene (a plain
+  pixel region on Sentinel-1 IW SLC).
+- `OperatorExecutor` and `GraphProcessor` count tiles of the scene, so bands larger than the scene are written only partly.
+
+### 14b. Remaining minor findings
+
+- A cancelled overwrite question of PolSARPro is not reported; extra files (`.xml`, Gamma, PyRate) are overwritten without a question.
+- `$input1,$input2` in ProductSet-Reader is saved as absolute paths.
+- Three toolbox tabs (Dual-Radar-Builtup-Index, GRVI, RVI) cannot save a new node.
+- Not tried in the installed Desktop.
+
+## 15. Review round 9 (2026-12-24) and fixes
+
+An independent review of the round 8 fixes. It also showed that two statements of section 14 were too positive: the NISAR check covered
+only the bands, not the scene, and three of its tests passed without the fix they belong to. Each test below was checked to fail without
+its fix.
+
+| Area | Problem | Fix | Test |
+|---|---|---|---|
+| Subset | The scene got the geocoding of another raster's tie-point grids: about 640 km off at a corner of a NISAR RSLC with frequencies A and B | Only a band can define the scene, preferably one located like the source scene | `testLocationOfASubsetWithSeveralTiePointGeoCodings`; a real NISAR RSLC and GCOV |
+| Subset | Latitude/longitude grids that were not selected were added uncut (128 km off) | `ProductSubsetBuilder` derives their region from the bands | The same |
+| Subset dialog of the Desktop | It bypassed the tie-point grid fix of round 8; bands without a geocoding gave a `NullPointerException` | `ProductSubsetBuilder` completes the regions for every caller; bands at an unknown position are left out | `testSubsetWithARegionMap` |
+| Subset | A polygon crossing the top or left edge was distorted; a shapefile beside the product gave the complete product | Vertices outside of the raster are kept, or the polygon is clipped if the geocoding cannot locate them | `testPolygonAcrossSwaths`, `testShapefilePartlyOrCompletelyOutside` |
+| Subset | A polygon with a reference band always failed on Sentinel-1 IW SLC | Rasters outside of the polygon are left out | `testPolygonAcrossSwaths`; a real IW SLC |
+| Subset, from round 8 | A region outside of the selected swath gave a product without bands | Tie-point grids no longer count as a result | `testRegionOutsideTheSelectedSwath` |
+| Subset | A polygon without a reference band cut swaths at the wrong pixels | It is projected to each swath | `testPolygonAcrossSwaths`; a real IW SLC |
+| Subset tab | Pixel, Geographic and Pixel again could change what the region refers to | The tab remembers it | `subsetRemembersWhatTheRegionRefersTo` |
+| Subset tab, from round 8 | A product of a single size removed the reference band for the next products and from the saved graph | It is only left out while processing that product | The same, `subsetAutomaticReferenceBandIsKeptForTheNextProduct` |
+| Paths | `S1_$date` was saved as `S1_$date.dim`, which gpt does not replace | `$name` is kept anywhere in a path, except where gpt would take the file extension as a part of the name (`A$result.dim`) | `testVariableAtTheEndOfAWriteFileIsKept` |
+| Tests of round 8 | Three did not protect their fixes | Other products, and a source for each `Write` | `subsetForgetsItsAutomaticReferenceBand`, `testAllWritersAreClosedIfTheyFail`, `testFailureWhileClosingDoesNotReplaceTheReason` |
+
+### 15a. Remaining minor findings
+
+- A reused `WriteOp` never closes its second file.
+- Input files stay locked when a graph fails while it is initialised.
+- Polygons: the last row and column are cut off, one smaller than a pixel gives the complete product, holes are ignored, and thousands of
+  vertices are slow. A raster edge that divides a polygon into several parts is refused. The Subset dialog of the Desktop refuses a polygon that is
+  partly outside of the reference band if the band has tie points.
+- Subset does not work across the antimeridian. Virtual bands and valid-pixel expressions can refer to bands that were left out.
+- With several swaths and no tie-point grids selected, the tallest swath defines the scene; tie points do not locate the pixels of a wider one
+  beyond that width.

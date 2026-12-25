@@ -31,12 +31,15 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * Replaces SubGraphOp with operators from the sub-graph.
- * The rewrite is temporary: {@link GraphExecuter} restores the original structure with a {@link GraphSnapshot}.
+ * {@link GraphExecuter} does this in the copy of the graph that is processed.
  */
 class SubGraphHandler {
+
+    private static final int MAX_DEPTH = 10;
 
     private final Graph graph;
     private final GraphNodeList graphNodeList;
@@ -49,6 +52,16 @@ class SubGraphHandler {
     }
 
     private void replaceAllSubGraphs() throws GraphException {
+        // a sub-graph may contain further ones
+        for (int depth = 0; replaceSubGraphs(); depth++) {
+            if (depth == MAX_DEPTH) {
+                throw new GraphException("The sub-graphs are nested too deeply; does one contain itself?");
+            }
+        }
+    }
+
+    private boolean replaceSubGraphs() throws GraphException {
+        boolean replaced = false;
         final SubGraphData[] dataList = findSubGraphs("SubGraph");
 
         for (SubGraphData data : dataList) {
@@ -56,8 +69,10 @@ class SubGraphHandler {
             if (sourceNode != null && data.subGraph != null) {
                 replaceSubGraph(sourceNode, data.subGraph);
                 removeNode(sourceNode);
+                replaced = true;
             }
         }
+        return replaced;
     }
 
     private SubGraphData[] findSubGraphs(final String opName) throws GraphException {
@@ -105,7 +120,8 @@ class SubGraphHandler {
             // ids are unique per SubGraph node and source, also when several SubGraph nodes share a source
             final String prefix = subGraphOpNode.getID() + "--" + (source != null ? source.getSourceNodeId() + "--" : "");
 
-            final Map<String, Node> subGraphNodeMap = new HashMap<>();
+            // node ids are case-insensitive, as in Graph
+            final Map<String, Node> subGraphNodeMap = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
             for (Node subNode : nodes) {
                 final Node newNode = new Node(uniqueId(prefix + subNode.getId()), subNode.getOperatorName());
                 subGraphNodeMap.put(subNode.getId(), newNode);

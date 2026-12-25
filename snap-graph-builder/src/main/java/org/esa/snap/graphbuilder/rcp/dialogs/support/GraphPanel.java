@@ -33,11 +33,13 @@ import javax.swing.border.BevelBorder;
 import javax.swing.event.PopupMenuEvent;
 import javax.swing.event.PopupMenuListener;
 import java.awt.Color;
+import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
@@ -71,7 +73,7 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
     private static final ImageIcon folderIcon = new ImageIcon(GraphPanel.class.getClassLoader().
             getResource("org/esa/snap/graphbuilder/icons/folder.png"));
 
-    private static final Font font = new Font("Ariel", Font.BOLD, 10);
+    private static final Font font = new Font("Arial", Font.BOLD, 10);
     private static final Color opColor = new Color(0, 177, 255, 128);
     private static final Color selColor = new Color(200, 255, 200, 150);
     private static final char[] folderDelim = new char[]{'/'};//'\\'};
@@ -307,6 +309,21 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
         }
     }
 
+    private static final int MARGIN = 100;
+
+    /**
+     * Grows with the graph, so that every node can be scrolled to.
+     */
+    @Override
+    public Dimension getPreferredSize() {
+        final Dimension size = new Dimension(super.getPreferredSize());
+        for (GraphNode n : graphEx.getGraphNodes()) {
+            size.width = Math.max(size.width, n.getPos().x + n.getWidth() + MARGIN);
+            size.height = Math.max(size.height, n.getPos().y + n.getHeight() + MARGIN);
+        }
+        return size;
+    }
+
     public void popupMenuWillBecomeVisible(PopupMenuEvent e) {
     }
 
@@ -399,8 +416,10 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
     }
 
     private void drawHelp(final Graphics g) {
-        final int x = getWidth() / 2;
-        final int y = getHeight() / 2;
+        // the panel is larger than its scroll pane: centre in the visible part
+        final Rectangle visible = getVisibleRect();
+        final int x = visible.x + visible.width / 2;
+        final int y = visible.y + visible.height / 2;
 
         final FontMetrics metrics = g.getFontMetrics();
         final String name = "Right click here to add an operator";
@@ -487,6 +506,7 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
             graphEx.notifyConnection();
         }
 
+        revalidate();       // a node may have been moved beyond the current size
         repaint();
     }
 
@@ -518,7 +538,12 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
      */
     public void mouseMoved(MouseEvent e) {
 
-        final GraphNode n = findNode(e.getPoint());
+        GraphNode n = findNode(e.getPoint());
+        if (n == null && showTailHotSpot && selectedNode != null &&
+                isWithinRect(selectedNode.getPos(), selectedNode.getWidth() + GraphNode.getHotSpotSize(),
+                        selectedNode.getHeight(), e.getPoint())) {
+            n = selectedNode;       // on the tail triangle, which is drawn beside the node
+        }
         if (selectedNode != n) {
             showHeadHotSpot = false;
             showTailHotSpot = false;
@@ -530,12 +555,13 @@ public class GraphPanel extends JPanel implements ActionListener, PopupMenuListe
             final int hotspotSize = GraphNode.getHotSpotSize();
             final Point headPoint = new Point(n.getPos().x, n.getPos().y + selectedNode.getHotSpotOffset());
             final Point tailPoint = new Point(n.getPos().x + n.getWidth() - hotspotSize, n.getPos().y + selectedNode.getHotSpotOffset());
+            final boolean onTail = isWithinRect(tailPoint, 2 * hotspotSize, hotspotSize, e.getPoint());
 
             if (isWithinRect(headPoint, hotspotSize, hotspotSize, e.getPoint())) {
                 showHeadHotSpot = true;
                 connectSourceTargetNode = selectedNode;
                 repaint();
-            } else if (isWithinRect(tailPoint, hotspotSize, hotspotSize, e.getPoint())) {
+            } else if (onTail) {
                 showTailHotSpot = true;
                 connectSourceTargetNode = selectedNode;
                 repaint();

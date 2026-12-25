@@ -351,8 +351,7 @@ public class GraphCoreRegressionTest {
             list.add(new GraphNode(n));
         }
 
-        // as in GraphExecuter.initGraph: expand, then restore with the snapshot
-        final GraphSnapshot snapshot = new GraphSnapshot(graph, list);
+
         new ProductSetUIHandler(graph, list);
         // expanded: each consumer reads its own two products, trimmed names
         assertEquals(2, list.findGraphNode("C1").getSources().size());
@@ -368,9 +367,7 @@ public class GraphCoreRegressionTest {
             }
         }
 
-        snapshot.restore();
-        assertEquals(Arrays.asList("ProductSet-Reader"), list.findGraphNode("C1").getSources());
-        assertEquals(Arrays.asList("ProductSet-Reader(2)"), list.findGraphNode("C2").getSources());
+
     }
 
     // round 2: only real gpt variables are templates; operator placeholders like Collocate's stay editable
@@ -536,7 +533,6 @@ public class GraphCoreRegressionTest {
             list.add(new GraphNode(n));
         }
 
-        final GraphSnapshot snapshot = new GraphSnapshot(graph, list);
         new SubGraphHandler(graph, list);
         final String s1 = graph.getNode("C1").getSource(0).getSourceNodeId();
         final String s2 = graph.getNode("C2").getSource(0).getSourceNodeId();
@@ -544,9 +540,7 @@ public class GraphCoreRegressionTest {
         assertEquals("sourceProduct", graph.getNode("C1").getSource(0).getName());
         assertEquals("Read", graph.getNode(s1).getSource(0).getSourceNodeId());
 
-        snapshot.restore();
-        assertEquals("SG1", graph.getNode("C1").getSource(0).getSourceNodeId());
-        assertEquals(5, graph.getNodeCount());
+
     }
 
     // round 2: an incomplete graph cannot be executed with a stale context; the lock blocks edits
@@ -617,35 +611,6 @@ public class GraphCoreRegressionTest {
         } catch (GraphException expected) {
             assertEquals("conversion failed", expected.getMessage());
         }
-    }
-
-    // GE-5: the snapshot restores node order and sources exactly
-    @Test
-    public void testGraphSnapshotRestore() {
-        final Graph graph = new Graph("g");
-        final GraphNodeList list = new GraphNodeList();
-        for (String id : new String[]{"A", "B", "C"}) {
-            final Node n = node(id, "BandMaths");
-            graph.addNode(n);
-            list.add(new GraphNode(n));
-        }
-        graph.getNode("C").addSource(new NodeSource("sourceProduct", "A"));
-        graph.getNode("C").addSource(new NodeSource("sourceProduct.1", "B"));
-
-        final GraphSnapshot snapshot = new GraphSnapshot(graph, list);
-        list.findGraphNode("C").replaceOperatorSource("A", "X");
-        final Node x = node("X", "BandMaths");
-        graph.addNode(x);
-        list.add(new GraphNode(x));
-        graph.removeNode("B");
-
-        snapshot.restore();
-        assertEquals(3, graph.getNodeCount());
-        assertEquals("A", graph.getNode(0).getId());
-        assertEquals("B", graph.getNode(1).getId());
-        assertEquals("C", graph.getNode(2).getId());
-        assertEquals(Arrays.asList("A", "B"), list.findGraphNode("C").getSources());
-        assertEquals(3, list.getGraphNodes().length);
     }
 
     // GE-9: outputs to open: no NPE without formatName, directory kept

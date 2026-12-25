@@ -30,8 +30,7 @@ import java.util.List;
 import java.util.StringTokenizer;
 
 /**
- * Replaces ProductSetReader with ReadOp. The rewrite is temporary: {@link GraphExecuter} restores the original
- * structure with a {@link GraphSnapshot}.
+ * Replaces ProductSetReader with ReadOp. {@link GraphExecuter} does this in the copy of the graph that is processed.
  */
 public class ProductSetUIHandler {
 

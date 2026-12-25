@@ -34,49 +34,59 @@
 
 <h3>Graph Builder</h3>
 
+<p>The Graph Builder assembles processing graphs from the available operators, runs them, and saves them as XML files.
+    Saved graphs can be loaded again, used in <a href="batch_processing.html">Batch Processing</a>, or run with the
+    command line Graph Processing Tool (gpt). Open it with <i>Tools / GraphBuilder</i> or from the Processing
+    toolbar.</p>
 
-<p class="Paranum" style="">Graphs can be created
-    visually with the Graph Builder,&nbsp;processed&nbsp;directly from
-    the DAT and then saved as XML files. &nbsp;These saved graphs can then
-    also be used as the input for the command line Graph Processing Tool
-    (GPT) with a different set
-    of input data products.</p>
+<h4>Building a graph</h4>
+<ul>
+    <li><b>Add an operator:</b> right-click on the upper panel and choose it from the <i>Add</i> menu. A tab with its
+        parameters is added below the graph.</li>
+    <li><b>Connect operators:</b> move the mouse over the left edge of an operator until a circle appears, then drag
+        from there to the operator that is its source. Every operator except readers needs a source.</li>
+    <li><b>Right-click on an operator:</b> <i>Delete</i> removes it, <i>Operator Help</i> opens its help page if
+        there is one, and <i>Remove Source</i> removes one of its connections.</li>
+    <li><b>Connect Graph:</b> this right-click entry is shown while the graph is incomplete; it connects the operators
+        automatically.</li>
+</ul>
 
-<p class="Paranum" style="">The Graph Builder&nbsp;allows the user to assemble graphs from a list of
-    available operators and connect operator nodes to their sources<br>
+<h4>Buttons</h4>
+<table border="1" cellpadding="3" cellspacing="0">
+    <tr><td><b>Load</b></td><td>Loads a graph from an XML file.</td></tr>
+    <tr><td><b>Clear</b></td><td>Removes all operators.</td></tr>
+    <tr><td><b>Note</b></td><td>Edits the description that is saved with the graph.</td></tr>
+    <tr><td><b>Save</b></td><td>Saves the graph as an XML file.</td></tr>
+    <tr><td><b>Help</b></td><td>Opens this page.</td></tr>
+    <tr><td><b>Validate</b></td><td>Checks the parameters and the connections. The result is shown in the status
+        line.</td></tr>
+    <tr><td><b>Run</b></td><td>Validates the graph and processes it. Processing can be cancelled.</td></tr>
+</table>
 
-</p>
+<p>Load, Clear and Close ask whether to save the graph first if it was changed.</p>
 
+<h4>Menus</h4>
+<ul>
+    <li><b>File:</b> <i>Load Graph</i>, <i>Save Graph</i>, and <i>View Graph XML</i>, which shows the graph as it would
+        be saved.</li>
+    <li><b>Graphs:</b> the graphs installed with SNAP and its toolboxes, and those in your own graphs folder, by
+        folder. Choosing one loads it.</li>
+</ul>
 
-<div style="text-align: left;">
-    <div style="text-align: center;"><img style="width: 343px; height: 409px;" alt="Graph Builder"
-                                          src="images/graph_builder.jpg"><br>
+<h4>Running a graph</h4>
+<ul>
+    <li>An operator with invalid parameters, a missing connection or a cycle prevents the run.</li>
+    <li>Two Write operators with the same target file, or a target file that is also an input, stop the run with an
+        error.</li>
+    <li>If a target file already exists, you are asked before it is overwritten.</li>
+    <li>If a run is cancelled, its output is incomplete and should not be used.</li>
+</ul>
 
-    </div>
-
-    <br>
-
-
-    <p class="Paranum">Right click on the top panel to add an Operator. As Operators are added, their
-        corresponding OperatorUIs are created and added as tabs to a property sheet.
-        &nbsp;The OperatorUIs&nbsp;accept user input
-        for the Operator&#8217;s parameters.</p>
-
-    <p class="Paranum">Connect Operator graph nodes by moving the mouse
-        over the left edge of an Operator node until a circle appears. Then
-        drag the mouse over the Operator node you wish to designate as the
-        source. Every node except for a Reader node will require a source.</p>
-
-    <p class="Paranum">Before saving or processing a graph, the Graph
-        Builder calls each operator to validate its parameters.
-        &nbsp;Validation&nbsp;also occurs at the graph level to ensure
-        there are no cycles and that each operator has the appropriate
-        connections.</p>
-
-    <p class="Paranum"></p>
-
-</div>
-
+<h4>Graphs with variables</h4>
+<p>A graph written for gpt may contain variables such as <code>$input</code> or <code>${resolution}</code>, which gpt
+    replaces by values from its command line. The Graph Builder does not know these values. If variables remain that you
+    have not replaced in the tabs, <i>Run</i> lists them and asks whether to use the values shown in the tabs instead.
+    <i>Save</i> keeps the variables, so the graph can still be used with gpt.</p>
 
 <hr>
 </body>

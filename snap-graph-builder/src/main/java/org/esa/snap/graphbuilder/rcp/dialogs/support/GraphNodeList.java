@@ -19,6 +19,7 @@ import com.thoughtworks.xstream.io.xml.xppdom.XppDom;
 import org.esa.snap.core.gpf.graph.GraphContext;
 import org.esa.snap.core.gpf.graph.GraphException;
 import org.esa.snap.core.gpf.graph.GraphNodeUpdater;
+import org.esa.snap.core.gpf.graph.Node;
 import org.esa.snap.core.gpf.graph.NodeContext;
 
 import java.util.ArrayDeque;
@@ -191,10 +192,10 @@ public class GraphNodeList {
         return false;
     }
 
-    void assignParameters(final XppDom presentationXML) throws GraphException {
+    void assignParameters(final XppDom presentationXML, final boolean forProcessing) throws GraphException {
         for (GraphNode n : nodeList) {
             // nodes without a UI keep their parameters but still need their display position saved
-            n.assignParameters(presentationXML);
+            n.assignParameters(presentationXML, forProcessing);
         }
     }
 
@@ -203,22 +204,71 @@ public class GraphNodeList {
      * operator UI gets the node's source products and writes its parameters. The UI is a Swing component, so this
      * runs on the EDT; opening products and initialising operators stay on the calling thread.
      */
-    void updateGraphNode(GraphNode graphNode, NodeContext context) throws GraphException {
+    private static void updateGraphNode(final GraphNode graphNode, final NodeContext context, final Node processedNode) throws GraphException {
         UiThread.run(() -> {
             if (context.getOperator() != null) {
                 graphNode.setSourceProducts(context.getSourceProducts());
             }
-            graphNode.updateParameters();
+            graphNode.updateParameters(true);
+            if (graphNode.getNode().getConfiguration() != null) {
+                processedNode.setConfiguration(GraphNode.copyOf(graphNode.getNode().getConfiguration()));
+            }
         });
     }
 
-    void registerGraphNodeUpdaters(final GraphContext graphContext) {
-        if (graphContext != null) {
+    /**
+     * Places the nodes without display positions (e.g. written for gpt) in columns: every node right of
+     * its sources. Without this they would all be drawn on top of each other.
+     */
+    void layoutUnpositionedNodes() {
+        int top = 20;       // below the nodes that have a position
+        for (GraphNode n : nodeList) {
+            if (n.isPositioned()) {
+                top = Math.max(top, n.getPos().y + 70);
+            }
+        }
+        final Map<GraphNode, Integer> columns = new HashMap<>();
+        // the longest path has fewer edges than there are nodes; the limit also ends the loop for cyclic graphs
+        boolean changed = true;
+        for (int pass = 0; changed && pass < nodeList.size(); pass++) {
+            changed = false;
             for (GraphNode n : nodeList) {
-                n.getNode().attachGraphNodeUpdater(new GraphNodeUpdater() {
+                int column = 0;
+                for (String srcId : n.getSources()) {
+                    final GraphNode src = findGraphNode(srcId);
+                    if (src != null) {
+                        column = Math.max(column, columns.getOrDefault(src, 0) + 1);
+                    }
+                }
+                if (column != columns.getOrDefault(n, 0)) {
+                    columns.put(n, column);
+                    changed = true;
+                }
+            }
+        }
+        final Map<Integer, Integer> rows = new HashMap<>();
+        for (GraphNode n : nodeList) {
+            if (n.isPositioned()) {
+                continue;
+            }
+            final int column = columns.getOrDefault(n, 0);
+            final int row = rows.merge(column, 1, Integer::sum) - 1;
+            n.setPos(new java.awt.Point(20 + column * 170, top + row * 50));
+        }
+    }
+
+    /**
+     * @param processedNodes the copies of these nodes that are processed, and the nodes inserted for product sets and
+     *                       sub-graphs, which have no operator UI
+     */
+    void registerGraphNodeUpdaters(final GraphNodeList processedNodes) {
+        for (GraphNode processed : processedNodes.nodeList) {
+            final GraphNode n = findGraphNode(processed.getID());
+            if (n != null) {
+                processed.getNode().attachGraphNodeUpdater(new GraphNodeUpdater() {
                     @Override
                     public void doUpdate(NodeContext nodeContext) throws GraphException {
-                        updateGraphNode(n, nodeContext);
+                        updateGraphNode(n, nodeContext, processed.getNode());
                     }
                 });
             }

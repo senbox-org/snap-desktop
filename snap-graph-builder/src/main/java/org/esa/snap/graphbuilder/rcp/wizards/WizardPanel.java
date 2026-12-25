@@ -127,6 +127,7 @@ public abstract class WizardPanel extends JPanel {
         final JTextArea textPane = new JTextArea();
         textPane.setBackground(textPanel.getBackground());
         textPane.setText(text);
+        textPane.setEditable(false);
         textPanel.add(textPane, BorderLayout.NORTH);
         return textPanel;
     }

@@ -153,6 +153,8 @@ public abstract class BaseOperatorUI implements OperatorUI {
                     }
                 }
             }
+            // a primitive property reads 0 or false for a missing value: show what the operator will use
+            applyDefaultsForMissingParameters(true);
         }
     }
 
@@ -162,11 +164,18 @@ public abstract class BaseOperatorUI implements OperatorUI {
      * will use.
      */
     protected void applyDefaultsForMissingParameters() {
+        applyDefaultsForMissingParameters(false);
+    }
+
+    private void applyDefaultsForMissingParameters(final boolean primitivesOnly) {
         if (propertySet == null) {
             return;
         }
         for (Property property : propertySet.getProperties()) {
             final PropertyDescriptor descriptor = property.getDescriptor();
+            if (primitivesOnly && !descriptor.getType().isPrimitive()) {
+                continue;
+            }
             // primitive properties read 0/false from a missing map entry: test the map, not the value
             final boolean missing = paramMap != null ? paramMap.get(descriptor.getName()) == null : property.getValue() == null;
             if (missing && descriptor.getDefaultValue() != null) {
@@ -192,6 +201,24 @@ public abstract class BaseOperatorUI implements OperatorUI {
         return sourceProducts != null;
     }
 
+    /**
+     * Whether parameters can be derived from the source products. False before the sources are connected, after a
+     * failed initialisation, and once the graph context was disposed: the products this UI still refers to then have
+     * lost their bands. {@link #updateParameters()} is also called in these states (load, save, start of a run) and
+     * must keep every parameter that depends on the products as it is.
+     */
+    protected boolean hasUsableSourceProducts() {
+        if (sourceProducts == null || sourceProducts.length == 0) {
+            return false;
+        }
+        for (Product product : sourceProducts) {
+            if (product == null || (product.getNumBands() == 0 && product.getNumTiePointGrids() == 0)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public void convertToDOM(final XppDomElement parentElement) throws GraphException {
 
         if (propertySet == null) {
@@ -202,6 +229,17 @@ public abstract class BaseOperatorUI implements OperatorUI {
         final Property[] properties = propertySet.getProperties();
         for (Property p : properties) {
             final PropertyDescriptor descriptor = p.getDescriptor();
+            if (descriptor.isTransient()) {
+                continue;       // added by an editor, no parameter of the operator
+            }
+            if (descriptor.getType().isPrimitive() && paramMap.get(descriptor.getName()) == null) {
+                // the property reads 0 or false for a missing value: left out, so that the operator uses its default
+                continue;
+            }
+            if (descriptor.getDefaultValue() != null && !paramMap.containsKey(descriptor.getName())) {
+                // an empty element would replace the default; a value cleared by the user is in the map
+                continue;
+            }
             final DomConverter domConverter = descriptor.getDomConverter();
             if (domConverter != null) {
                 if (p.getValue() == null) {
@@ -252,15 +290,19 @@ public abstract class BaseOperatorUI implements OperatorUI {
                         }
                     }
                 } else {
-                    final DomElement childElement = parentElement.createChild(getElementName(p));
                     final Object childValue = p.getValue();
                     final Converter converter = descriptor.getConverter();
                     if (converter == null) {
                         throw new GraphException(operatorName + " BaseOperatorUI: no converter found for parameter " + descriptor.getName());
                     }
 
-                    String text = converter.format(childValue);
-                    if (text != null && !text.isEmpty()) {
+                    final String text = converter.format(childValue);
+                    final boolean hasText = text != null && !text.isEmpty();
+                    if (childValue == null && hasText) {
+                        continue;       // e.g. "0,0,0,0" for no region, which would be read as a value
+                    }
+                    final DomElement childElement = parentElement.createChild(getElementName(p));
+                    if (hasText) {
                         childElement.setValue(text);
                     }
                 }

@@ -19,6 +19,7 @@ import com.bc.ceres.binding.dom.DomElement;
 import com.bc.ceres.binding.dom.XppDomElement;
 import com.bc.ceres.core.ProgressMonitor;
 import com.thoughtworks.xstream.io.xml.xppdom.XppDom;
+import org.esa.snap.core.dataio.ProductIO;
 import org.esa.snap.core.gpf.GPF;
 import org.esa.snap.core.gpf.OperatorCancelException;
 import org.esa.snap.core.gpf.OperatorSpi;
@@ -26,6 +27,7 @@ import org.esa.snap.core.gpf.OperatorSpiRegistry;
 import org.esa.snap.core.gpf.annotations.OperatorMetadata;
 import org.esa.snap.core.gpf.common.WriteOp;
 import org.esa.snap.core.gpf.graph.*;
+import org.esa.snap.core.gpf.internal.ProductSetHandler;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUtils;
 import org.esa.snap.core.util.io.SnapFileFilter;
@@ -37,7 +39,9 @@ import org.esa.snap.rcp.util.Dialogs;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
@@ -59,6 +63,12 @@ public class GraphExecuter extends Observable {
     private boolean contextValid = false;
 
     private final GraphNodeList graphNodeList = new GraphNodeList();
+    // the operator UIs still refer to products of a disposed context
+    private boolean staleSourceProducts = false;
+    // Write nodes of the sub-graphs, known once the graph was initialised
+    private volatile List<Node> insertedNodes = Collections.emptyList();
+    // the header of the graph as XML, created when it is copied for the first time
+    private String headerXml = null;
     private final static String LAST_GRAPH_PATH = "graphbuilder.last_graph_path";
 
     public enum events {ADD_EVENT, REMOVE_EVENT, SELECT_EVENT, CONNECT_EVENT, REFRESH_EVENT}
@@ -90,6 +100,9 @@ public class GraphExecuter extends Observable {
         lastLoadedGraphFile = null;
         graphDescription = "";
         graphNodeList.clear();
+        staleSourceProducts = false;
+        insertedNodes = Collections.emptyList();
+        headerXml = null;
     }
 
     /**
@@ -290,7 +303,7 @@ public class GraphExecuter extends Observable {
         return node;
     }
 
-    private void assignAllParameters() throws GraphException {
+    private void assignAllParameters(final boolean forProcessing) throws GraphException {
 
         final XppDom presentationXML = new XppDom("Presentation");
 
@@ -300,13 +313,13 @@ public class GraphExecuter extends Observable {
         presentationXML.addChild(descXML);
 
         // the operator UIs (Swing) are read on the EDT, also when the graph is initialised by a worker
-        UiThread.run(() -> graphNodeList.assignParameters(presentationXML));
+        UiThread.run(() -> graphNodeList.assignParameters(presentationXML, forProcessing));
         graph.setAppData("Presentation", presentationXML);
     }
 
     /**
      * Initialises the graph: the operators are created and the source products opened. The previous context is
-     * disposed. Product sets and sub-graphs are temporarily expanded and always restored, also on failure.
+     * disposed. Product sets and sub-graphs are expanded in a copy; the graph that is shown and saved keeps them.
      *
      * @return false if the graph is not complete (and nothing was initialised)
      * @throws GraphException if the graph is being processed, contains a cycle or cannot be initialised
@@ -315,20 +328,23 @@ public class GraphExecuter extends Observable {
         if (executing.get()) {
             throw new GraphException("The graph is being processed");
         }
+        contextValid = false;       // until this initialisation has succeeded
+        insertedNodes = Collections.emptyList();
         final List<String> cycle = graphNodeList.findCycle();
         if (cycle != null) {
             throw new GraphException("The graph contains a cycle: " + String.join(" -> ", cycle));
         }
         if (graphNodeList.isGraphComplete()) {
-            assignAllParameters();
-
-            final GraphSnapshot snapshot = new GraphSnapshot(graph, graphNodeList);
+            // on a copy: the graph is shown, described and saved by the EDT while this runs in a worker
+            final GraphNodeList processedNodes = new GraphNodeList();
+            final Graph processedGraph = createProcessedGraph(processedNodes);
             try {
-                new ProductSetUIHandler(graph, graphNodeList);
-                new SubGraphHandler(graph, graphNodeList);
+                new ProductSetUIHandler(processedGraph, processedNodes);
+                new SubGraphHandler(processedGraph, processedNodes);
+                insertedNodes = findInsertedNodes(processedGraph);
 
-                recreateGraphContext();
-                graphNodeList.registerGraphNodeUpdaters(graphContext);
+                recreateGraphContext(processedGraph);
+                graphNodeList.registerGraphNodeUpdaters(processedNodes);
                 graphContext.init(null);
             } catch (GraphException e) {
                 disposeFailedContext(e);
@@ -337,16 +353,98 @@ public class GraphExecuter extends Observable {
                 disposeFailedContext(e);
                 SystemUtils.LOG.log(Level.WARNING, "Unable to initialise graph", e);
                 throw new GraphException(messageOf(e), e);
-            } finally {
-                snapshot.restore();
             }
             contextValid = true;
+            staleSourceProducts = false;
             return true;
         }
         // the context of the previous complete graph is kept (the operator UIs still show its products) but can
         // no longer be executed
-        contextValid = false;
         return false;
+    }
+
+    /**
+     * Copies the graph with the parameters it is processed with.
+     */
+    private Graph createProcessedGraph(final GraphNodeList processedNodes) throws GraphException {
+        final Graph[] processedGraph = new Graph[1];
+        // in one step: saving the graph on the EDT temporarily assigns other parameters
+        UiThread.run(() -> {
+            assignAllParameters(true);
+            processedGraph[0] = createGraphWithHeader();
+            for (GraphNode n : graphNodeList.getGraphNodes()) {
+                final Node node = copyOf(n.getNode());
+                processedGraph[0].addNode(node);
+                processedNodes.add(new GraphNode(node));
+            }
+        });
+        return processedGraph[0];
+    }
+
+    private static Node copyOf(final Node n) {
+        final Node node = new Node(n.getId(), n.getOperatorName());
+        if (n.getConfiguration() != null) {
+            node.setConfiguration(GraphNode.copyOf(n.getConfiguration()));
+        }
+        for (NodeSource ns : n.getSources()) {
+            node.addSource(new NodeSource(ns.getName(), ns.getSourceNodeId()));
+        }
+        return node;
+    }
+
+    /**
+     * @return an empty graph with the id and header of this one
+     */
+    private Graph createGraphWithHeader() throws GraphException {
+        if (graph.getHeader() == null) {
+            return new Graph(graph.getId());
+        }
+        if (headerXml == null) {
+            // the header can only be copied by the parser; without the nodes this is fast
+            final Graph headerGraph = parse(toXml(graph));
+            for (Node n : headerGraph.getNodes()) {
+                headerGraph.removeNode(n.getId());
+            }
+            headerXml = toXml(headerGraph);
+        }
+        return parse(headerXml);
+    }
+
+    private static String toXml(final Graph graph) throws GraphException {
+        final StringWriter xml = new StringWriter();
+        GraphIO.write(graph, xml);
+        return xml.toString();
+    }
+
+    private static Graph parse(final String xml) throws GraphException {
+        return GraphIO.read(new StringReader(xml));
+    }
+
+    private List<Node> findInsertedNodes(final Graph processedGraph) {
+        final List<Node> nodes = new ArrayList<>();
+        for (Node n : processedGraph.getNodes()) {
+            if (graphNodeList.findGraphNode(n.getId()) == null) {
+                nodes.add(n);
+            }
+        }
+        return nodes;
+    }
+
+    private static boolean isWriter(final Node n) {
+        return n.getOperatorName().equalsIgnoreCase(OperatorSpi.getOperatorAlias(WriteOp.class));
+    }
+
+    /**
+     * @return a description of the input that could not be converted to parameters, empty if there is none
+     */
+    public String getInvalidInput() {
+        final StringBuilder errors = new StringBuilder();
+        for (GraphNode node : getGraphNodes()) {
+            if (node.getOperatorUI() != null && node.getOperatorUI().getParameters() != null && node.getOperatorUI().hasInvalidInput()) {
+                errors.append(errors.length() > 0 ? "\n" : "").append(node.getID()).append(": ").append(node.validateParameterMap().getMsg());
+            }
+        }
+        return errors.toString();
     }
 
     /**
@@ -362,7 +460,13 @@ public class GraphExecuter extends Observable {
             if (operator.equals("Read") || operator.equals("Write") || operator.equals("ProductSet-Reader")) {
                 continue;
             }
-            final UIValidation validation = node.validateParameterMap();
+            UIValidation validation;
+            try {
+                validation = node.validateParameterMap();
+            } catch (RuntimeException e) {
+                SystemUtils.LOG.log(Level.WARNING, "Unable to validate the parameters of " + node.getID(), e);
+                validation = new UIValidation(UIValidation.State.ERROR, messageOf(e));
+            }
             if (validation.getState() == UIValidation.State.ERROR) {
                 errors.append(errors.length() > 0 ? "\n" : "").append(node.getID()).append(": ").append(validation.getMsg());
             }
@@ -370,12 +474,41 @@ public class GraphExecuter extends Observable {
         return errors.toString();
     }
 
-    public static String messageOf(final Throwable e) {
-        final String msg = e.getMessage();
-        if (msg != null && !msg.isEmpty()) {
-            return msg;
+    /**
+     * @return the parameters that are gpt variables ("node: parameter = $variable"). They are processed with the
+     * values shown by the operator UIs and saved unchanged.
+     */
+    public List<String> getUnresolvedVariables() {
+        final List<String> variables = new ArrayList<>();
+        for (GraphNode node : getGraphNodes()) {
+            variables.addAll(node.getUnresolvedVariables());
         }
-        return e.getCause() != null && e.getCause() != e ? messageOf(e.getCause()) : e.toString();
+        return variables;
+    }
+
+    /**
+     * @return true if the products the operator UIs refer to were disposed (after a run); the graph must then be
+     * initialised before the UIs are asked to validate their parameters
+     */
+    public boolean hasStaleSourceProducts() {
+        return staleSourceProducts;
+    }
+
+    private static final int MAX_CAUSE_DEPTH = 50;     // cause chains can be cyclic
+
+    public static String messageOf(final Throwable e) {
+        Throwable t = e;
+        for (int depth = 0; depth < MAX_CAUSE_DEPTH; depth++) {
+            final String msg = t.getMessage();
+            if (msg != null && !msg.isEmpty()) {
+                return msg;
+            }
+            if (t.getCause() == null) {
+                break;
+            }
+            t = t.getCause();
+        }
+        return t.toString();
     }
 
     /**
@@ -394,7 +527,7 @@ public class GraphExecuter extends Observable {
                 for (GraphNode n : graphNodeList.getGraphNodes()) {
                     if (n.getOperatorUI() != null) {
                         try {
-                            n.getOperatorUI().setSourceProducts(null);
+                            n.setSourceProducts(null);
                         } catch (Throwable e) {
                             SystemUtils.LOG.log(Level.FINE, "Unable to reset the source products of " + n.getID(), e);
                         }
@@ -404,13 +537,14 @@ public class GraphExecuter extends Observable {
         } catch (Throwable t) {
             original.addSuppressed(t);
         }
+        staleSourceProducts = false;
     }
 
-    private void recreateGraphContext() throws GraphException {
+    private void recreateGraphContext(final Graph processedGraph) throws GraphException {
         disposeGraphContext();
 
         processor = new GraphProcessor();
-        graphContext = new GraphContext(graph, false);
+        graphContext = new GraphContext(processedGraph, false);
     }
 
     /**
@@ -427,6 +561,7 @@ public class GraphExecuter extends Observable {
                 graphContext = null;
                 processor = null;
                 contextValid = false;
+                staleSourceProducts = true;
             }
         }
     }
@@ -458,33 +593,259 @@ public class GraphExecuter extends Observable {
         return pm.isCanceled() ? ExecutionStatus.CANCELLED : ExecutionStatus.COMPLETED;
     }
 
+    /**
+     * @param status            null if the execution failed
+     * @param error             the reason if it failed, also while closing the outputs
+     * @param incompleteTargets the outputs that were written if the execution failed or was cancelled
+     * @param products          the outputs to open if it was completed
+     */
+    public record Result(ExecutionStatus status, Throwable error, List<File> incompleteTargets, List<File> products) {
+    }
+
+    /**
+     * Executes the graph and disposes its context. Only then the outputs are looked for: some writers create or complete
+     * their files when they are closed.
+     */
+    public Result executeAndDispose(final ProgressMonitor pm) {
+        final Map<File, Long> targetTimes = getTargetTimes();
+        ExecutionStatus status = null;
+        Throwable error = null;
+        try {
+            status = executeGraph(pm);
+        } catch (Exception | Error e) {
+            error = e;
+        }
+        try {
+            disposeGraphContext();
+        } catch (Exception | Error e) {
+            SystemUtils.LOG.log(Level.WARNING, "Unable to dispose the graph context", e);
+            if (status == ExecutionStatus.COMPLETED) {
+                status = null;      // the output is not complete
+                error = e;
+            } else if (error != null && error != e) {
+                error.addSuppressed(e);
+            }
+        }
+        if (status == ExecutionStatus.COMPLETED) {
+            return new Result(status, null, Collections.emptyList(), getProductsToOpenInDAT());
+        }
+        return new Result(status, error, getChangedTargets(targetTimes), Collections.emptyList());
+    }
+
     private static boolean isCancellation(final Throwable error) {
-        for (Throwable e = error; e != null; e = e.getCause()) {
+        Throwable e = error;
+        for (int depth = 0; e != null && depth < MAX_CAUSE_DEPTH; depth++) {
             if (e instanceof OperatorCancelException || e instanceof CancellationException) {
                 return true;
             }
+            e = e.getCause();
         }
         return false;
     }
 
-    public File[] getPotentialOutputFiles() {
-        final List<File> fileList = new ArrayList<>();
-        final Node[] nodes = graph.getNodes();
+    /**
+     * What a Write node creates. ENVI, PolSARPro and Snaphu write into a folder named like the target, BEAM-DIMAP and others
+     * may have a data folder next to it.
+     *
+     * @param file   the target as given
+     * @param header the file or folder that is written
+     * @param folder a folder with files of the product, or null
+     */
+    private record Target(String nodeId, File file, File header, File folder) {
+
+        private boolean exists() {
+            if (header.equals(folder)) {
+                final String[] files = folder.list();
+                return files != null && files.length > 0;
+            }
+            return header.exists();
+        }
+
+        private boolean contains(final File input) {
+            final String key = pathKey(input);
+            // also a target that is itself a folder, e.g. ZNAP
+            return key.equals(pathKey(header)) || key.startsWith(pathKey(header) + File.separator) ||
+                    (folder != null && key.startsWith(pathKey(folder) + File.separator));
+        }
+    }
+
+    private static final Set<String> FOLDER_FORMATS = Set.of("ENVI", "PolSARPro", "Snaphu");
+    // ImageIOWriter adds the name of the format as extension; those of its plug-in are the same for all formats
+    private static final Set<String> IMAGE_FORMATS = Set.of("JP2", "JPG", "PNG", "BMP", "GIF");
+
+    private static Target getTarget(final Node n) {
+        final DomElement config = n.getConfiguration();
+        final DomElement fileParam = isWriter(n) && config != null ? config.getChild("file") : null;
+        final String path = fileParam != null ? fileParam.getValue() : null;
+        if (path == null || path.trim().isEmpty()) {
+            return null;
+        }
+        final File file = new File(path.trim());
+        final DomElement formatParam = config.getChild("formatName");
+        final String format = formatParam != null && formatParam.getValue() != null && !formatParam.getValue().trim().isEmpty() ?
+                formatParam.getValue().trim() : ProductIO.DEFAULT_FORMAT_NAME;
+        if (FOLDER_FORMATS.contains(format)) {
+            final File folder = new File(file.getAbsoluteFile().getParentFile(), FileUtils.getFilenameWithoutExtension(file));
+            return new Target(n.getId(), file, folder, folder);
+        }
+        if (IMAGE_FORMATS.contains(format)) {
+            final String suffix = format.toLowerCase(Locale.ENGLISH);
+            return new Target(n.getId(), file, file.getName().toLowerCase(Locale.ENGLISH).endsWith(suffix) ? file :
+                    new File(file.getPath() + '.' + suffix), null);
+        }
+        String ext = null;
+        try {
+            ext = ReaderUtils.findExtensionForFormat(format);
+        } catch (IllegalArgumentException e) {
+            SystemUtils.LOG.log(Level.FINE, "Unknown format " + format, e);     // e.g. a variable: reported when processing
+        }
+        File header = file;
+        if (ext != null && !file.getName().endsWith(ext) && !file.isFile()) {
+            header = new File(file.getPath() + ext);
+        }
+        final File folder = ProductIO.DEFAULT_FORMAT_NAME.equals(format) ? new File(FileUtils.exchangeExtension(header.getPath(), ".data")) : null;
+        return new Target(n.getId(), file, header, folder);
+    }
+
+    /**
+     * The targets of the graph and, once it was initialised, of its sub-graphs.
+     */
+    private List<Target> getTargets() {
+        final List<Target> targets = new ArrayList<>();
+        final List<Node> nodes = new ArrayList<>(Arrays.asList(graph.getNodes()));
+        nodes.addAll(insertedNodes);
         for (Node n : nodes) {
-            if (n.getOperatorName().equalsIgnoreCase(OperatorSpi.getOperatorAlias(WriteOp.class))) {
-                final DomElement config = n.getConfiguration();
-                final DomElement fileParam = config.getChild("file");
-                if (fileParam != null) {
-                    final String filePath = fileParam.getValue();
-                    if (filePath != null && !filePath.isEmpty()) {
-                        final File file = new File(filePath);
-                        fileList.add(file);
-                    }
+            final Target target = getTarget(n);
+            if (target != null) {
+                targets.add(target);
+            }
+        }
+        return targets;
+    }
+
+    /**
+     * @return the files (or folders) that the graph writes
+     */
+    public File[] getPotentialOutputFiles() {
+        return getTargets().stream().map(Target::header).toArray(File[]::new);
+    }
+
+    /**
+     * @return the existing targets with the time of their last change, to find out later what a run has written
+     */
+    public Map<File, Long> getTargetTimes() {
+        final Map<File, Long> times = new LinkedHashMap<>();
+        for (Target target : getTargets()) {
+            if (target.exists()) {
+                long time = target.header().lastModified();
+                final File[] files = target.header().equals(target.folder()) ? target.folder().listFiles() : null;
+                for (File file : files != null ? files : new File[0]) {
+                    time = Math.max(time, file.lastModified());
+                }
+                times.put(target.header(), time);
+            }
+        }
+        return times;
+    }
+
+    /**
+     * Outputs written by an execution that did not finish are incomplete. Files that were not touched yet are still
+     * complete.
+     *
+     * @param before the result of {@link #getTargetTimes()} before the execution
+     */
+    public List<File> getChangedTargets(final Map<File, Long> before) {
+        final List<File> files = new ArrayList<>();
+        getTargetTimes().forEach((file, time) -> {
+            if (!time.equals(before.get(file))) {
+                files.add(file);
+            }
+        });
+        return files;
+    }
+
+    /**
+     * @return the files (or folders) that exist already and would be overwritten
+     */
+    public List<File> getExistingTargets() {
+        final List<File> files = new ArrayList<>();
+        for (Target target : getTargets()) {
+            if (target.exists()) {
+                files.add(target.header());
+            }
+        }
+        return files;
+    }
+
+    /**
+     * @return the products read by the graph and, once it was initialised, by its sub-graphs
+     */
+    public File[] getInputFiles() {
+        final List<File> fileList = new ArrayList<>();
+        final List<Node> nodes = new ArrayList<>(Arrays.asList(graph.getNodes()));
+        nodes.addAll(insertedNodes);
+        for (Node n : nodes) {
+            final DomElement config = n.getConfiguration();
+            if (config == null) {
+                continue;
+            }
+            if (n.getOperatorName().equalsIgnoreCase("Read") && config.getChild("file") != null) {
+                addFile(config.getChild("file").getValue(), fileList);
+            } else if (n.getOperatorName().equalsIgnoreCase("ProductSet-Reader") && config.getChild("fileList") != null
+                    && config.getChild("fileList").getValue() != null) {
+                for (String file : config.getChild("fileList").getValue().split(ProductSetHandler.SEPARATOR)) {
+                    addFile(file.replace(ProductSetHandler.SEPARATOR_ESC, ProductSetHandler.SEPARATOR), fileList);
                 }
             }
         }
-        return fileList.toArray(new File[fileList.size()]);
+        return fileList.toArray(new File[0]);
     }
+
+    private static void addFile(final String path, final List<File> fileList) {
+        if (path != null && !path.trim().isEmpty()) {
+            fileList.add(new File(path.trim()));
+        }
+    }
+
+    /**
+     * Checks that every target of the initialised graph is written once and is none of the inputs.
+     *
+     * @param inputs further products that must not be overwritten
+     * @return an error message, or null
+     */
+    public String findTargetConflict(final File... inputs) {
+        final List<File> inputFiles = new ArrayList<>(Arrays.asList(getInputFiles()));
+        inputFiles.addAll(Arrays.asList(inputs));
+        final Map<String, String> writers = new HashMap<>();
+        for (Target target : getTargets()) {
+            for (File input : inputFiles) {
+                if (target.contains(input)) {
+                    return "The target " + target.file().getPath() + " of " + target.nodeId() + " is an input product";
+                }
+            }
+            final String other = writers.put(pathKey(target.header()), target.nodeId());
+            if (other != null) {
+                return other + " and " + target.nodeId() + " write to the same target " + target.file().getPath();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return a key that is equal for paths of the same file; case is ignored where the file system ignores it
+     */
+    public static String pathKey(final File file) {
+        String path;
+        try {
+            path = file.toPath().toAbsolutePath().normalize().toString();
+        } catch (InvalidPathException e) {
+            path = file.getPath();      // e.g. a URL
+        }
+        return IGNORE_PATH_CASE ? path.toLowerCase(Locale.ENGLISH) : path;
+    }
+
+    private static final boolean IGNORE_PATH_CASE = org.apache.commons.lang3.SystemUtils.IS_OS_WINDOWS ||
+            org.apache.commons.lang3.SystemUtils.IS_OS_MAC;
 
     public File saveGraph() throws GraphException {
 
@@ -494,8 +855,10 @@ public class GraphExecuter extends Observable {
         final SnapFileFilter fileFilter = new SnapFileFilter("XML", "xml", "Graph");
         final File filePath = Dialogs.requestFileForSave("Save Graph", false, fileFilter, ".xml", filename,
                 null, LAST_GRAPH_PATH);
-        if (filePath != null)
+        if (filePath != null) {
             writeGraph(filePath.getAbsolutePath());
+            lastLoadedGraphFile = filePath;     // proposed by the next save
+        }
         return filePath;
     }
 
@@ -526,7 +889,8 @@ public class GraphExecuter extends Observable {
             applyPermissions(tmp, target);
             try {
                 Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (IOException e) {
+            } catch (AtomicMoveNotSupportedException e) {
+                // only then: after any other error a plain move could delete the target and fail as well
                 Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException e) {
@@ -561,15 +925,81 @@ public class GraphExecuter extends Observable {
 
     public String getGraphAsString() throws GraphException {
         final StringWriter stringWriter = new StringWriter();
+        // an initialised graph is configured for processing: it must stay so, e.g. for the check of the targets
+        final Map<Node, DomElement> configurations = new HashMap<>();
+        for (GraphNode n : graphNodeList.getGraphNodes()) {
+            configurations.put(n.getNode(), n.getNode().getConfiguration());
+        }
         try {
-            assignAllParameters();
+            assignAllParameters(false);
             GraphIO.write(graph, stringWriter);
         } catch (GraphException e) {
             throw e;
         } catch (Exception e) {
             throw new GraphException("Unable to write graph to string" + '\n' + messageOf(e), e);
+        } finally {
+            configurations.forEach(Node::setConfiguration);
         }
         return stringWriter.toString();
+    }
+
+    // the input or target of a run and what follows from it
+    private static final Map<String, List<String>> PRODUCT_PARAMETERS = Map.of(
+            "Read", List.of("file", "formatName"), "ProductSet-Reader", List.of("fileList"), "Write", List.of("file"));
+
+    /**
+     * Describes what the user edits: nodes, connections and parameters. Inputs, targets and node positions are left
+     * out: choosing them to run a graph is no change of the graph.
+     */
+    public String getSignature() throws GraphException {
+        // the nodes are not changed: they may be configured for processing
+        final Map<GraphNode, DomElement> configurations = new HashMap<>();
+        UiThread.run(() -> {
+            for (GraphNode n : graphNodeList.getGraphNodes()) {
+                configurations.put(n, n.createConfiguration(false));
+            }
+        });
+        final StringBuilder signature = new StringBuilder(String.valueOf(graphDescription));
+        for (GraphNode n : graphNodeList.getGraphNodes()) {
+            signature.append('\n').append(n.getID()).append('|').append(n.getOperatorName()).append('|');
+            for (NodeSource ns : n.getNode().getSources()) {
+                signature.append(ns.getName()).append('=').append(ns.getSourceNodeId()).append(',');
+            }
+            final DomElement config = configurations.get(n);
+            if (config != null) {
+                final List<String> ignored = PRODUCT_PARAMETERS.getOrDefault(n.getOperatorName(), Collections.emptyList());
+                // without advanced options ReadOp ignores the others, which follow the selected product
+                final DomElement advanced = "Read".equals(n.getOperatorName()) ? config.getChild("useAdvancedOptions") : null;
+                final boolean optionsUsed = advanced == null || !"false".equals(advanced.getValue());
+                for (DomElement p : config.getChildren()) {
+                    if (!ignored.contains(p.getName()) && (optionsUsed || p == advanced)) {
+                        signature.append(p.toXml());
+                    }
+                }
+            }
+        }
+        return signature.toString();
+    }
+
+    /**
+     * Copies the nodes, connections and parameters for another product of a batch. The operator UIs and the
+     * parameters kept for them are shared, so all products are processed with what the tabs show.
+     */
+    public GraphExecuter createBatchCopy() throws GraphException {
+        final GraphExecuter copy = new GraphExecuter();
+        copy.graph = createGraphWithHeader();
+        copy.headerXml = headerXml;
+        copy.lastLoadedGraphFile = lastLoadedGraphFile;
+        copy.graphDescription = graphDescription;
+        for (GraphNode n : graphNodeList.getGraphNodes()) {
+            final Node node = copyOf(n.getNode());
+            copy.graph.addNode(node);
+            final GraphNode graphNode = new GraphNode(node);
+            graphNode.setOperatorUI(n.getOperatorUI());
+            graphNode.shareKeptParameters(n);
+            copy.graphNodeList.add(graphNode);
+        }
+        return copy;
     }
 
     /**
@@ -592,17 +1022,16 @@ public class GraphExecuter extends Observable {
             throw new GraphException("Unable to load graph " + name + '\n' + messageOf(e), e);
         }
         try {
-            setGraph(graphFromFile, addUI);
+            setGraph(graphFromFile, file, addUI);
         } catch (GraphException e) {
             throw e;
         } catch (Exception | LinkageError e) {
             throw new GraphException("Unable to load graph " + name + '\n' + messageOf(e), e);
         }
-        lastLoadedGraphFile = file;
         notifyGraphEvent(new GraphEvent(events.REFRESH_EVENT, null));
     }
 
-    private void setGraph(final Graph graphFromFile, final boolean addUI) throws GraphException {
+    private void setGraph(final Graph graphFromFile, final File file, final boolean addUI) throws GraphException {
         if (graphFromFile == null) {
             throw new GraphException("Graph is empty");
         }
@@ -618,7 +1047,12 @@ public class GraphExecuter extends Observable {
 
         // build everything first, then swap: a failure leaves the current graph unchanged
         final List<GraphNode> newNodes = new ArrayList<>();
+        final Set<String> ids = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (Node n : graphFromFile.getNodes()) {
+            if (n.getId() == null || !ids.add(n.getId())) {
+                // not checked by the parser; the nodes could not be told apart
+                throw new GraphException("The graph has several nodes with the id '" + n.getId() + "'");
+            }
             final GraphNode newGraphNode = new GraphNode(n);
             if (presentationXML != null) {
                 newGraphNode.setDisplayParameters(presentationXML);
@@ -631,11 +1065,24 @@ public class GraphExecuter extends Observable {
 
         disposeGraphContext();
         graph = graphFromFile;
+        lastLoadedGraphFile = file;
         graphDescription = description;
+        staleSourceProducts = false;
+        insertedNodes = Collections.emptyList();
+        headerXml = null;
         graphNodeList.clear();
         for (GraphNode newGraphNode : newNodes) {
             graphNodeList.add(newGraphNode);
+        }
+        graphNodeList.layoutUnpositionedNodes();
+        for (GraphNode newGraphNode : newNodes) {
             notifyGraphEvent(new GraphEvent(events.ADD_EVENT, newGraphNode));
+            try {
+                newGraphNode.initKeptParameters();
+            } catch (GraphException | RuntimeException | LinkageError e) {
+                // reported when the graph is initialised
+                SystemUtils.LOG.log(Level.WARNING, "Unable to read the parameters of " + newGraphNode.getID(), e);
+            }
         }
     }
 
@@ -649,7 +1096,8 @@ public class GraphExecuter extends Observable {
 
     public List<File> getProductsToOpenInDAT() {
         final List<File> fileList = new ArrayList<>(2);
-        final Node[] nodes = graph.getNodes();
+        final List<Node> nodes = new ArrayList<>(Arrays.asList(graph.getNodes()));
+        nodes.addAll(insertedNodes);
         for (Node n : nodes) {
             if (n.getOperatorName().equalsIgnoreCase(OperatorSpi.getOperatorAlias(WriteOp.class))) {
                 final DomElement config = n.getConfiguration();
@@ -658,7 +1106,10 @@ public class GraphExecuter extends Observable {
                     final String filePath = fileParam.getValue();
                     if (filePath != null && !filePath.isEmpty()) {
                         final File file = new File(filePath);
-                        if (file.exists()) {
+                        final Target target = getTarget(n);
+                        if (target != null && !target.header().equals(target.folder()) && target.exists()) {
+                            fileList.add(target.header());      // not a folder with the name of the target
+                        } else if (file.exists()) {
                             fileList.add(file);
                         } else {
                             final DomElement formatParam = config.getChild("formatName");

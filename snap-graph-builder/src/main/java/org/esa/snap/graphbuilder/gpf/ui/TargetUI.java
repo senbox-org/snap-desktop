@@ -32,9 +32,15 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Writer OperatorUI
+ * <p>
+ * The name of the target follows the source product unless it was given: a name typed by the user, or one from the
+ * graph. A graph saved by the Graph Builder also carries the automatic name of the product it was made with; it is
+ * recognised by being the name of the first source product, and follows the source as well. A batch needs one target
+ * per product: {@link #setNamePerProduct}.
  */
 public class TargetUI extends BaseOperatorUI {
 
@@ -42,7 +48,17 @@ public class TargetUI extends BaseOperatorUI {
     private static final String FILE_PARAMETER = "file";
     private static final String FORMAT_PARAMETER = "formatName";
     private static final String defaultFileName = "target";
-    private String sourceProductName;
+    // typed by the user
+    private String typedName = null;
+    // from the graph, not known to be an automatic name
+    private String graphName = null;
+    // name last derived from a source product
+    private String automaticName = null;
+    // name last shown by this class; another name in the model was typed
+    private String shownName = null;
+    // value of the file parameter last read or written here; another value comes from a graph
+    private Object knownFile = null;
+    private boolean namePerProduct = false;
     private AppContext appContext;
     private File initialProductDir;
 
@@ -78,25 +94,80 @@ public class TargetUI extends BaseOperatorUI {
     @Override
     public void initParameters() {
         assert (paramMap != null);
-        String fileName = getDefaultFileName();
         String format = "BEAM-DIMAP";
 
         final Object formatValue = paramMap.get(FORMAT_PARAMETER);
         if (formatValue != null) {
             format = (String) formatValue;
         }
-        if (fileName != null) {
-            targetProductSelector.getProductNameTextField().setText(fileName);
-            targetProductSelector.getModel().setProductName(fileName);
-            targetProductSelector.getModel().setFormatName(format);
+        final String name = getTargetName();
+        targetProductSelector.getProductNameTextField().setText(name);
+        targetProductSelector.getModel().setProductName(name);
+        shownName = targetProductSelector.getModel().getProductName();
+        targetProductSelector.getModel().setFormatName(format);
+    }
+
+    private void readTypedName() {
+        final String name = targetProductSelector.getModel().getProductName();
+        if (shownName != null && !shownName.equals(name)) {
+            // a cleared field asks for the automatic name again
+            typedName = name == null || name.trim().isEmpty() ? null : name;
+            graphName = null;
+            shownName = name == null ? "" : name;
         }
+    }
+
+    private void readGraphName() {
+        final Object fileValue = paramMap.get(FILE_PARAMETER);
+        if (Objects.equals(fileValue, knownFile)) {
+            return;
+        }
+        knownFile = fileValue;
+        graphName = null;
+        if (fileValue != null && !fileValue.toString().trim().isEmpty()) {
+            final File file = fileValue instanceof File ? (File) fileValue : new File(fileValue.toString());
+            final Object format = paramMap.get(FORMAT_PARAMETER);
+            final String name = getProductName(file.getName(), format != null ? format.toString() : null);
+            if (!name.equals(defaultFileName) && !name.equals(automaticName)) {
+                graphName = name;
+            }
+        }
+    }
+
+    private String getTargetName() {
+        readTypedName();
+        readGraphName();
+        if (sourceProducts != null && sourceProducts.length > 0 && sourceProducts[0] != null) {
+            automaticName = OperatorUIUtils.toValidFileName(sourceProducts[0].getName());
+            if (automaticName.equals(graphName)) {
+                graphName = null;
+            }
+            if (namePerProduct) {
+                return automaticName;
+            }
+        }
+        if (typedName != null) {
+            return typedName;
+        }
+        if (graphName != null) {
+            return OperatorUIUtils.toValidFileName(graphName);
+        }
+        return automaticName != null ? automaticName : defaultFileName;
+    }
+
+    /**
+     * Names each target after its source product, also if a name was typed: a run over several products must not
+     * write them all to the same file.
+     */
+    public void setNamePerProduct(final boolean namePerProduct) {
+        this.namePerProduct = namePerProduct;
     }
 
     /**
      * The product name of a target file: the name without the extension of the output format. Other dots are part
      * of the name ("subset_1.5km.dim" gives "subset_1.5km").
      */
-    static String getProductName(final String fileName, final String formatName) {
+    public static String getProductName(final String fileName, final String formatName) {
         // only the extensions of the output format are removed ("x.nc" written as BEAM-DIMAP keeps its name);
         // without a known format, the usual product extensions
         final List<String> extensions = new ArrayList<>();
@@ -118,29 +189,6 @@ public class TargetUI extends BaseOperatorUI {
             }
         }
         return fileName;
-    }
-
-    private String getDefaultFileName() {
-        String fileName = defaultFileName;
-        final Object fileValue = paramMap.get(FILE_PARAMETER);
-        if (fileValue != null) {
-            final File file = fileValue instanceof File ? (File) fileValue : new File(fileValue.toString());
-            final Object format = paramMap.get(FORMAT_PARAMETER);
-            fileName = getProductName(file.getName(), format != null ? format.toString() : null);
-        }
-        if (sourceProducts != null && sourceProducts.length > 0) {
-            boolean sourceProductsChange = false;
-            if(!sourceProducts[0].getName().equals(sourceProductName)) {
-                if(sourceProductName != null) {
-                    sourceProductsChange = true;
-                }
-                sourceProductName = sourceProducts[0].getName();
-            }
-            if(fileName.equals(defaultFileName) || sourceProductsChange) {
-                fileName = sourceProducts[0].getName();
-            }
-        }
-        return OperatorUIUtils.toValidFileName(fileName);
     }
 
     /**
@@ -185,8 +233,13 @@ public class TargetUI extends BaseOperatorUI {
             return;     // UI not created yet
         }
 
+        readTypedName();
+        if (knownFile != null && paramMap.get(FILE_PARAMETER) == null) {
+            initParameters();       // the batch dialog removed the name of the graph
+        }
         if (targetProductSelector.getModel().getProductName() != null) {
-            paramMap.put("file", targetProductSelector.getModel().getProductFile());
+            knownFile = targetProductSelector.getModel().getProductFile();
+            paramMap.put("file", knownFile);
             paramMap.put("formatName", targetProductSelector.getModel().getFormatName());
 
             final File dir = targetProductSelector.getModel().getProductDir();

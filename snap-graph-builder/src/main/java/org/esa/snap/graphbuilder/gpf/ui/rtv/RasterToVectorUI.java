@@ -17,17 +17,15 @@ package org.esa.snap.graphbuilder.gpf.ui.rtv;
 
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
-import java.awt.event.ActionEvent;
-import java.awt.event.ActionListener;
-import java.util.Arrays;
 import java.util.Map;
 
-import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 
+import org.esa.snap.core.datamodel.Band;
+import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.graphbuilder.gpf.ui.BaseOperatorUI;
 import org.esa.snap.graphbuilder.gpf.ui.UIValidation;
 import org.esa.snap.graphbuilder.rcp.utils.DialogUtils;
@@ -38,7 +36,7 @@ import org.esa.snap.ui.AppContext;
  */
 public class RasterToVectorUI extends BaseOperatorUI {
 
-	private final JComboBox<String> bandCombo = new JComboBox<>();
+	private final SourceBandBox bandCombo = new SourceBandBox();
 
 	@Override
 	public JComponent CreateOpTab(String operatorName, Map<String, Object> parameterMap, AppContext appContext) {
@@ -49,58 +47,32 @@ public class RasterToVectorUI extends BaseOperatorUI {
 
 		initParameters();
 
-		bandCombo.addActionListener(new ActionListener() {
-			@Override
-			public void actionPerformed(ActionEvent e) {
-				if (bandCombo.isEnabled()) {
-					updateParametersBand();
-				}
-			}
-		});
-
 		return new JScrollPane(panel);
 	}
 
 	@Override
 	public void initParameters() {
-		if (sourceProducts == null)
-			return;
-
-		final String[] availableBands = getBandNames();
-		final String  strSelectedBand = bandCombo.getSelectedItem() != null ?  (String)bandCombo.getSelectedItem()
-											:paramMap.get("bandName") != null ?  (String)paramMap.get("bandName") : null;
-		bandCombo.setEnabled(false);
-		bandCombo.removeAllItems();
-		for (String s : availableBands) {
-			bandCombo.addItem(s);
-		}
-		bandCombo.setSelectedItem(null);
-		bandCombo.setEnabled(true);
-		if (strSelectedBand != null) {
-			if (Arrays.stream(availableBands).filter(b-> b.equalsIgnoreCase(strSelectedBand)).count() > 0){
-				bandCombo.setSelectedItem(strSelectedBand);
-			}else{
-				paramMap.remove("bandName");
-			}
-		}
+		bandCombo.load(paramMap, hasUsableSourceProducts() ? sourceProducts[0] : null);
 	}
 
 	@Override
 	public UIValidation validateParameters() {
+		if (hasUsableSourceProducts()) {
+			final String bandError = bandCombo.getErrorMessage(sourceProducts[0]);
+			if (bandError != null) {
+				return new UIValidation(UIValidation.State.ERROR, bandError);
+			}
+			final Band band = bandCombo.getBand(sourceProducts[0]);
+			if (band.getDataType() >= ProductData.TYPE_FLOAT32) {	// condition of the operator
+				return new UIValidation(UIValidation.State.ERROR, "The band " + band.getName() + " must be of integer type");
+			}
+		}
 		return new UIValidation(UIValidation.State.OK, "");
 	}
 
 	@Override
 	public void updateParameters() {
-		updateParametersBand();
-	}
-
-	private void updateParametersBand() {
-		String strSelectedBand = (String) bandCombo.getSelectedItem();
-		if (strSelectedBand != null && !strSelectedBand.isBlank()) {
-			paramMap.remove("bandName");
-			paramMap.put("bandName", strSelectedBand);
-		}
+		bandCombo.store(paramMap);
 	}
 
 	private JComponent createPanel() {

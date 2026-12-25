@@ -16,7 +16,9 @@
 package org.esa.snap.graphbuilder.gpf.ui;
 
 import org.esa.snap.core.util.SystemUtils;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import com.bc.ceres.binding.Property;
 import com.bc.ceres.binding.PropertyDescriptor;
 import com.bc.ceres.binding.ValidationException;
@@ -33,6 +35,9 @@ import java.util.Map;
  * Default OperatorUI for operators using @parameter
  */
 public class DefaultUI extends BaseOperatorUI {
+
+    // the source band chosen here because the graph has none; follows the product
+    private String automaticBand = null;
 
     @Override
     public JComponent CreateOpTab(final String operatorName,
@@ -55,7 +60,21 @@ public class DefaultUI extends BaseOperatorUI {
 
     @Override
     public UIValidation validateParameters() {
-
+        final Property sourceBands = getSourceBandsProperty();
+        if (sourceBands != null && sourceBands.getValue() != null && hasUsableSourceProducts()) {
+            final Object value = sourceBands.getValue();
+            final List<String> missing = new ArrayList<>();
+            for (Object name : value instanceof Object[] ? (Object[]) value : new Object[]{value}) {
+                if (name != null && !name.toString().isEmpty()) {
+                    missing.add(name.toString());
+                }
+            }
+            missing.removeAll(Arrays.asList(getBandNames()));
+            if (!missing.isEmpty()) {
+                return new UIValidation(UIValidation.State.ERROR, operatorName + ": the source product has no band " +
+                        String.join(", ", missing));
+            }
+        }
         return new UIValidation(UIValidation.State.OK, "");
     }
 
@@ -64,33 +83,50 @@ public class DefaultUI extends BaseOperatorUI {
 
     }
 
-    private void updateSourceBands() {
-        if (propertySet == null) return;
-
-        final Property[] properties = propertySet.getProperties();
-        for (Property p : properties) {
-            final PropertyDescriptor descriptor = p.getDescriptor();
-            final String alias = descriptor.getAlias();
-
-            if (sourceProducts != null && alias != null && alias.equals("sourceBands")) {
-                final String[] bandNames = getBandNames();
-                if (bandNames.length > 0) {
-                    final ValueSet valueSet = new ValueSet(bandNames);
-                    descriptor.setValueSet(valueSet);
-
-                    try {
-                        if (descriptor.getType().isArray()) {
-                            if (p.getValue() == null)
-                                p.setValue(bandNames);//new String[] {bandNames[0]});
-                        } else if (p.getValue() == null || !Arrays.asList(bandNames).contains(String.valueOf(p.getValue()))) {
-                            // keep the user's band; only choose the first band if none or an unknown one is set
-                            p.setValue(bandNames[0]);
-                        }
-                    } catch (ValidationException e) {
-                        SystemUtils.LOG.warning("Unable to set source bands of " + operatorName + ": " + e.getMessage());
-                    }
+    private Property getSourceBandsProperty() {
+        if (propertySet != null) {
+            for (Property p : propertySet.getProperties()) {
+                if ("sourceBands".equals(p.getDescriptor().getAlias())) {
+                    return p;
                 }
             }
+        }
+        return null;
+    }
+
+    /**
+     * Offers the bands of the source products. Requested bands are kept, also if a product does not have them, and
+     * no request (all bands) stays none: the next product may have other bands.
+     */
+    private void updateSourceBands() {
+        final Property p = getSourceBandsProperty();
+        if (p == null || !hasUsableSourceProducts()) {
+            return;
+        }
+        final String[] bandNames = getBandNames();
+        if (bandNames.length == 0) {
+            return;
+        }
+        final PropertyDescriptor descriptor = p.getDescriptor();
+        final Object requested = paramMap.get(descriptor.getName());
+        // the bound component reduces the value to the bands it can show
+        descriptor.setValueSet(new ValueSet(bandNames));
+
+        if (descriptor.getType().isArray()) {
+            if (requested != null) {
+                paramMap.put(descriptor.getName(), requested);
+            }
+        } else if (requested == null || requested.toString().isEmpty() ||
+                (requested.equals(automaticBand) && !Arrays.asList(bandNames).contains(automaticBand))) {
+            // a single band is needed: the first one, until the user chooses
+            automaticBand = bandNames[0];
+            try {
+                p.setValue(automaticBand);
+            } catch (ValidationException e) {
+                SystemUtils.LOG.warning("Unable to set source bands of " + operatorName + ": " + e.getMessage());
+            }
+        } else {
+            paramMap.put(descriptor.getName(), requested);
         }
     }
 }

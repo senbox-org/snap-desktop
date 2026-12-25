@@ -181,7 +181,9 @@ public class AddLandCoverOpUI extends BaseOperatorUI {
         }
         landCoverNamesTree.setSelectionPaths(paths.toArray(new TreePath[0]));
         showsDefault = useDefault;   // after the selection event
-        resamplingMethodCombo.setSelectedItem(paramMap.get("resamplingMethod"));
+        final Object resamplingMethod = paramMap.get("resamplingMethod");
+        // what the operator uses when nothing is set
+        resamplingMethodCombo.setSelectedItem(resamplingMethod != null ? resamplingMethod : ResamplingFactory.NEAREST_NEIGHBOUR_NAME);
 
         File[] files = (File[]) paramMap.get("externalFiles");
         if (files == null) {

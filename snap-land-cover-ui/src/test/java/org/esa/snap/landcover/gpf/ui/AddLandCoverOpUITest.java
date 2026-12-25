@@ -99,6 +99,18 @@ public class AddLandCoverOpUITest {
         assertEquals(UIValidation.State.OK, validation.getState());
     }
 
+    @Test
+    @STTM("SNAP-4409")
+    public void missingResamplingMethodIsTheOperatorDefault() {
+        // not empty: the parameters of a new operator get their default values
+        final Map<String, Object> paramMap = new HashMap<>();
+        paramMap.put("landCoverNames", new String[]{"GLC2000"});
+        addLandCoverOpUI.CreateOpTab("AddLandCover", paramMap, appContext);
+        addLandCoverOpUI.updateParameters();
+
+        assertEquals("NEAREST_NEIGHBOUR", paramMap.get("resamplingMethod"));
+    }
+
     private static final String GROUPED = "AAFC Canada 2018 Crop";   // in a folder of the tree
 
     /** what the user sees as selected: the nodes of the tree itself */

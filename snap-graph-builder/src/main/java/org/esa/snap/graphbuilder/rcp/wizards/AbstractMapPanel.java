@@ -38,6 +38,10 @@ public abstract class AbstractMapPanel extends WizardPanel {
     protected final File[] productFileList;
     protected final File targetFolder;
 
+    private final JLabel messageLabel = new JLabel();
+    // filled by the worker, read when it is done
+    private final List<String> productsWithoutFootprint = new ArrayList<>();
+
     public AbstractMapPanel(final File[] productFileList, final File targetFolder) {
         super("Viewing the footprint");
         this.productFileList = productFileList;
@@ -80,6 +84,10 @@ public abstract class AbstractMapPanel extends WizardPanel {
         final WorldMapUI worldMapUI = new WorldMapUI();
         this.add(worldMapUI.getWorlMapPane(), BorderLayout.CENTER);
 
+        messageLabel.setName("footprintMessage");
+        messageLabel.setText("Reading the product footprints...");
+        this.add(messageLabel, BorderLayout.SOUTH);
+
         // reading the products is slow: done off the EDT, the boundaries are shown when ready
         boundaryWorker = new SwingWorker<List<GeoPos[]>, Object>() {
             @Override
@@ -94,7 +102,9 @@ public abstract class AbstractMapPanel extends WizardPanel {
                 }
                 try {
                     worldMapUI.setAdditionalGeoBoundaries(get());
+                    showProductsWithoutFootprint();
                 } catch (Exception e) {
+                    messageLabel.setText("The product footprints cannot be shown");
                     SystemUtils.LOG.log(Level.WARNING, "Unable to show the product boundaries", e);
                 }
             }
@@ -103,6 +113,16 @@ public abstract class AbstractMapPanel extends WizardPanel {
     }
 
     private SwingWorker<List<GeoPos[]>, Object> boundaryWorker;
+
+    private void showProductsWithoutFootprint() {
+        if (productsWithoutFootprint.isEmpty()) {
+            messageLabel.setText("");
+            return;
+        }
+        messageLabel.setText(productsWithoutFootprint.size() + " of " + productFileList.length +
+                " products cannot be shown on the map (see tooltip)");
+        messageLabel.setToolTipText("<html>" + String.join("<br>", productsWithoutFootprint) + "</html>");
+    }
 
     @Override
     public void dispose() {
@@ -123,6 +143,11 @@ public abstract class AbstractMapPanel extends WizardPanel {
                 product = CommonReaders.readProduct(file);
                 if (product == null) {
                     SystemUtils.LOG.warning("No reader found for " + file);
+                    productsWithoutFootprint.add(file.getName() + ": no reader found");
+                    continue;
+                }
+                if (product.getSceneGeoCoding() == null) {
+                    productsWithoutFootprint.add(file.getName() + ": not geocoded");
                     continue;
                 }
                 final int step = Math.max(30, (product.getSceneRasterWidth() + product.getSceneRasterHeight()) / 10);
@@ -130,6 +155,7 @@ public abstract class AbstractMapPanel extends WizardPanel {
                 geoBoundaryList.add(geoPoints);
             } catch (Exception e) {
                 SystemUtils.LOG.log(Level.SEVERE, "Unable to load " + file, e);
+                productsWithoutFootprint.add(file.getName() + ": " + e.getMessage());
             } finally {
                 if (product != null) {
                     product.dispose();

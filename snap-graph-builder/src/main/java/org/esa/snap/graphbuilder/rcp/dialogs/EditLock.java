@@ -15,49 +15,94 @@
  */
 package org.esa.snap.graphbuilder.rcp.dialogs;
 
+import javax.swing.JComponent;
+import javax.swing.JLayer;
+import javax.swing.JTabbedPane;
+import javax.swing.plaf.LayerUI;
+import java.awt.AWTEvent;
+import java.awt.AlphaComposite;
+import java.awt.Color;
 import java.awt.Component;
-import java.awt.Container;
-import java.util.ArrayList;
-import java.util.List;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.event.InputEvent;
 
 /**
- * Disables a component tree while processing and restores it afterwards. Only components that were enabled are
- * disabled and re-enabled, so the operator UIs' own enable logic (fields disabled by other options) is kept.
+ * Locks the tabs of a dialog while processing: they stay readable but ignore mouse and keyboard. The components are
+ * not disabled, because the operator UIs enable and disable their own components when they get the products of a run.
  */
 public final class EditLock {
 
-    private final List<Component> disabled = new ArrayList<>();
+    private JTabbedPane lockedPane;
 
     /**
-     * Disables every enabled component of the trees and remembers them.
+     * Locks the tabs from the given index on.
      */
-    public void lock(final Component... roots) {
-        for (Component root : roots) {
-            collect(root);
+    public void lock(final JTabbedPane tabbedPane, final int firstTab) {
+        if (lockedPane != null) {
+            return;
         }
-        for (Component c : disabled) {
-            c.setEnabled(false);
-        }
-    }
-
-    private void collect(final Component c) {
-        if (c.isEnabled()) {
-            disabled.add(c);
-        }
-        if (c instanceof Container) {
-            for (Component child : ((Container) c).getComponents()) {
-                collect(child);
+        lockedPane = tabbedPane;
+        for (int i = firstTab; i < tabbedPane.getTabCount(); i++) {
+            final Component tab = tabbedPane.getComponentAt(i);
+            if (tab != null) {
+                // replaced first: adding the tab to the layer would remove it, and its title, from the pane
+                final JLayer<Component> layer = new JLayer<>(null, new BlockingUI());
+                tabbedPane.setComponentAt(i, layer);
+                layer.setView(tab);
+                tab.setVisible(true);       // hidden by the pane if it is not the selected tab
             }
         }
     }
 
     /**
-     * Re-enables exactly the components disabled by {@link #lock}.
+     * Puts the original tabs back.
      */
     public void unlock() {
-        for (Component c : disabled) {
-            c.setEnabled(true);
+        if (lockedPane == null) {
+            return;
         }
-        disabled.clear();
+        for (int i = 0; i < lockedPane.getTabCount(); i++) {
+            final Component tab = lockedPane.getComponentAt(i);
+            if (tab instanceof JLayer && ((JLayer<?>) tab).getUI() instanceof BlockingUI) {
+                final Component view = ((JLayer<?>) tab).getView();
+                ((JLayer<?>) tab).setView(null);
+                lockedPane.setComponentAt(i, view);
+            }
+        }
+        lockedPane = null;
+    }
+
+    private static class BlockingUI extends LayerUI<Component> {
+
+        @Override
+        public void installUI(final JComponent c) {
+            super.installUI(c);
+            ((JLayer<?>) c).setLayerEventMask(AWTEvent.MOUSE_EVENT_MASK | AWTEvent.MOUSE_MOTION_EVENT_MASK |
+                    AWTEvent.MOUSE_WHEEL_EVENT_MASK | AWTEvent.KEY_EVENT_MASK);
+        }
+
+        @Override
+        public void uninstallUI(final JComponent c) {
+            ((JLayer<?>) c).setLayerEventMask(0);
+            super.uninstallUI(c);
+        }
+
+        @Override
+        public void eventDispatched(final AWTEvent e, final JLayer<? extends Component> layer) {
+            if (e instanceof InputEvent) {
+                ((InputEvent) e).consume();
+            }
+        }
+
+        @Override
+        public void paint(final Graphics g, final JComponent c) {
+            super.paint(g, c);
+            final Graphics2D g2 = (Graphics2D) g.create();
+            g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.4f));
+            g2.setColor(c.getBackground() != null ? c.getBackground() : Color.LIGHT_GRAY);
+            g2.fillRect(0, 0, c.getWidth(), c.getHeight());
+            g2.dispose();
+        }
     }
 }

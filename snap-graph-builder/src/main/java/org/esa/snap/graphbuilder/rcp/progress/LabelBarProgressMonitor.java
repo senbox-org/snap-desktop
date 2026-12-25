@@ -85,6 +85,10 @@ public class LabelBarProgressMonitor implements ProgressMonitor {
                 progressBar.setMaximum(Math.max(1, totalWork));
                 progressBar.setValue(progressBar.getMinimum());
             }
+            // from the beginning: the first step can take long and must be cancellable
+            for (final ProgressBarListener listener : listenerList) {
+                listener.notifyProgressStart();
+            }
         });
     }
 

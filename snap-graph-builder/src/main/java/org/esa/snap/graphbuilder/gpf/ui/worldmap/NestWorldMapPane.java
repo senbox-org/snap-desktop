@@ -543,6 +543,8 @@ public class NestWorldMapPane extends JPanel {
 
         private ZoomAllAction() {
             putValue(LARGE_ICON_KEY, UIUtils.loadImageIcon("icons/ZoomAll24.gif"));
+            putValue(TOOL_TIP_TEXT_KEY, "Zoom to the whole world");
+            putValue(SHORT_DESCRIPTION, "Zoom to the whole world");
         }
 
         @Override
@@ -557,6 +559,8 @@ public class NestWorldMapPane extends JPanel {
 
         private ZoomToSelectedAction() {
             putValue(LARGE_ICON_KEY, UIUtils.loadImageIcon("icons/ZoomTo24.gif"));
+            putValue(TOOL_TIP_TEXT_KEY, "Zoom to the selected product");
+            putValue(SHORT_DESCRIPTION, "Zoom to the selected product");
         }
 
         @Override
@@ -569,6 +573,8 @@ public class NestWorldMapPane extends JPanel {
 
         private ZoomToLocationAction() {
             putValue(LARGE_ICON_KEY, UIUtils.loadImageIcon("/org/esa/nest/icons/define-location-24.png", this.getClass()));
+            putValue(TOOL_TIP_TEXT_KEY, "Zoom to the selected product");
+            putValue(SHORT_DESCRIPTION, "Zoom to the selected product");
         }
 
         @Override

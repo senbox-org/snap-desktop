@@ -92,7 +92,7 @@ public class SourceUITest {
 
         File path = (File) parameterMap.get(FILE_PARAMETER);
         assertTrue(path.getAbsolutePath().equals(defaultProducts[0].getFileLocation().getAbsolutePath()));
-        assertNotNull(parameterMap.get(PIXEL_REGION_PARAMETER));
+        assertNull("no region: the whole product is read, whatever its size", parameterMap.get(PIXEL_REGION_PARAMETER));
         assertNull(parameterMap.get(GEOMETRY_REGION_PARAMETER));
     }
 

@@ -15,6 +15,7 @@
  */
 package org.esa.snap.graphbuilder.rcp.dialogs.support;
 
+import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.core.NullProgressMonitor;
 import com.bc.ceres.core.ProgressMonitor;
 import org.esa.snap.core.dataio.ProductIO;
@@ -50,6 +51,7 @@ public class GraphExecuterCancelTest {
 
     private static volatile Runnable onExecute;
     private static volatile Runnable onTile;
+    private static volatile Runnable onDispose = () -> { };
 
     @OperatorMetadata(alias = "GraphCancelTestOp", internal = true)
     public static class TestOp extends Operator {
@@ -72,6 +74,12 @@ public class GraphExecuterCancelTest {
         @Override
         public void computeTile(final Band band, final Tile tile, final ProgressMonitor pm) {
             onTile.run();
+        }
+
+        @Override
+        public void dispose() {
+            onDispose.run();
+            super.dispose();
         }
 
         public static class Spi extends OperatorSpi {
@@ -204,5 +212,49 @@ public class GraphExecuterCancelTest {
             assertTrue(e.getMessage(), e.getMessage().contains(message));
         }
         assertFalse(graphEx.isExecuting());
+    }
+
+    @Test
+    @STTM("SNAP-4409")
+    public void testErrorIsReportedWhenDisposingFails() throws Exception {
+        onTile = () -> {
+            throw new OperatorException("original error");
+        };
+        try {
+            assertTrue(graphEx.initGraph());
+            onDispose = () -> {
+                throw new IllegalStateException("dispose failed");
+            };
+            final GraphExecuter.Result result = graphEx.executeAndDispose(pm);
+            assertNull(result.status());
+            assertTrue(GraphExecuter.messageOf(result.error()), GraphExecuter.messageOf(result.error()).contains("original error"));
+            assertEquals("dispose failed", result.error().getSuppressed()[0].getMessage());
+        } finally {
+            onDispose = () -> { };
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4409")
+    public void testInvalidInputOfTheTabs() {
+        assertEquals("", graphEx.getInvalidInput());
+        final DefaultUI ui = new DefaultUI() {
+            @Override
+            public java.util.Map<String, Object> getParameters() {
+                return new java.util.HashMap<>();
+            }
+
+            @Override
+            public boolean hasInvalidInput() {
+                return true;
+            }
+
+            @Override
+            public UIValidation validateParameters() {
+                return new UIValidation(UIValidation.State.ERROR, "no number");
+            }
+        };
+        graphEx.getGraphNodeList().findGraphNode("Op").setOperatorUI(ui);
+        assertEquals("Op: no number", graphEx.getInvalidInput());
     }
 }

@@ -394,6 +394,7 @@ public abstract class BaseFileModel extends AbstractTableModel implements FileTa
 
             if (file == null || isBlank(file) || !loading.compareAndSet(false, true))
                 return;
+            removed = false;    // rows are kept by dispose(): a panel shown again reads them
 
             DETAILS_READER.execute(() -> {
                 if (removed) {

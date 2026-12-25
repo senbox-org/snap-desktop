@@ -27,9 +27,9 @@ import java.lang.reflect.InvocationTargetException;
  * Callers must not hold the EDT while waiting for the worker, otherwise this would deadlock; the dialogs only
  * wait for their workers through SwingWorker.done().
  */
-final class UiThread {
+public final class UiThread {
 
-    interface GraphTask {
+    public interface GraphTask {
         void run() throws GraphException;
     }
 
@@ -39,7 +39,7 @@ final class UiThread {
     /**
      * Runs the task on the EDT and waits for it; runs it directly when already on the EDT.
      */
-    static void run(final GraphTask task) throws GraphException {
+    public static void run(final GraphTask task) throws GraphException {
         if (SwingUtilities.isEventDispatchThread()) {
             task.run();
             return;

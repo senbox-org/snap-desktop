@@ -16,25 +16,55 @@
 </table>
 <h3>Batch Processing</h3>
 
-<p>The Batch Processing tool available via the
-    DAT allows you to execute a single reader/writer graph for a set of
-    products. Select the Batch Processing tool from the Graphs menu and
-    then press the "Load" button to browse for a previously saved graph.
-    Next, add products in the IO tab by pressing the "Add" button or
-    dragging and dropping a ProductSet or Products from the Project or
-    Products views. Set the target folder where the output will be written
-    to and then press "Run".</p>
+<p>Batch Processing runs one graph on a list of products, one product after the other. Create the graph with the
+    <a href="graph_builder.html">Graph Builder</a>. Open the tool with <i>Tools / Batch Processing</i> or from the
+    Processing toolbar.</p>
 
-<p><img style="width: 554px; height: 381px;" alt="" src="images/batch_processing.jpg"></p>
+<p>The <i>Batch Processing...</i> action of the Product Library opens the same tool with the selected products.</p>
 
-<p>Batch Processing can also be called from within the Product Library.
-    In the&nbsp;Product Library, select the products you would like to import and
-    then press the Batch Processing button. In this way you may pre-process
-    a list of products before working with them in SNAP.</p>
+<h4>Steps</h4>
+<ol>
+    <li>Add the products to the table in the <i>I/O Parameters</i> tab: with the <i>Add</i> button, with
+        <i>Add Opened</i> for all products open in SNAP, by drag and drop, or by pasting files into the table. The other
+        buttons remove, reorder or refresh the entries. Files that cannot be read are not added; the <i>Add</i> button
+        lists them, dropped or pasted ones are left out without a message.</li>
+    <li>Press <i>Load Graph</i> and select the graph. A tab with parameters is added for
+        each operator.</li>
+    <li>Check the parameters. They are used for all products. The <i>Write</i> tab defines the folder and the format of
+        the results.</li>
+    <li>Press <i>Run</i>.</li>
+</ol>
 
-<p></p>
+<p>A parameter that a product does not support, such as a band it does not have, is reported as an error for that
+    product. It is not replaced by another value.</p>
 
-<p></p>
+<h4>Existing results</h4>
+<p>If <i>Skip products whose target files already exist</i> is ticked, these products are not processed again, for
+    example to continue an interrupted run. Otherwise, you are asked once per run whether to overwrite all existing
+    targets, skip them, or cancel. A product is skipped if any of its targets exists, because running the graph would
+    overwrite it. If the graph has several Write operators and only some of the targets exist, the missing ones are listed
+    at the end.</p>
+
+<h4>During and after the run</h4>
+<ul>
+    <li>The status line shows the current product and the estimated remaining time. Processing can be cancelled, and
+        closing the window during a run asks first.</li>
+    <li>At the end, the status line shows one of: <i>Processing completed in ...</i>,
+        <i>Processing completed with errors in ...</i>, <i>Processing cancelled after ...</i> or
+        <i>Processing failed: ...</i>. Errors are listed per product.</li>
+    <li>If a run was cancelled or failed, the incomplete outputs are listed. Delete them before running again:
+        <i>Skip existing</i> would treat them as done.</li>
+    <li>A product is not processed, and reported as an error, if two Write operators have the same target file, if a
+        target file is also an input, or if another input with the same product name was already written to the same
+        target. The other products are processed.</li>
+    <li>If the graph contains gpt variables (such as <code>$input</code>) that you have not replaced in the tabs, you
+        are asked whether to use the values shown in the tabs.</li>
+</ul>
+
+<h4>Run remote</h4>
+<p><i>Run remote</i> (Windows and Linux) opens the dialog for processing on remote machines. It uses the graph file, so
+    you are asked to save the graph first if you changed its parameters.</p>
+
 <hr>
 </body>
 </html>

@@ -53,6 +53,7 @@ import org.esa.snap.graphbuilder.gpf.ui.OperatorUI;
 import org.esa.snap.graphbuilder.gpf.ui.OperatorUIRegistry;
 import org.esa.snap.graphbuilder.gpf.ui.OperatorUIUtils;
 import org.esa.snap.graphbuilder.gpf.ui.UIValidation;
+import org.esa.snap.graphbuilder.rcp.dialogs.support.GraphExecuter;
 import org.esa.snap.rcp.SnapApp;
 import org.esa.snap.rcp.actions.file.SaveProductAsAction;
 import org.esa.snap.rcp.util.Dialogs;
@@ -286,6 +287,16 @@ public class SingleOperatorDialog extends SingleTargetProductDialog {
         if (!model.isSaveToFileSelected() && !model.isOpenInAppSelected()) {
             Dialogs.showError("Select 'Save as' or 'Open in SNAP'.");
             return;
+        }
+        if (model.isSaveToFileSelected() && model.getProductFile() != null) {
+            final String target = GraphExecuter.pathKey(model.getProductFile());
+            for (Product source : ioParametersPanel.createSourceProductsMap().values()) {
+                if (source != null && source.getFileLocation() != null &&
+                        GraphExecuter.pathKey(source.getFileLocation()).equals(target)) {
+                    Dialogs.showError("The target product " + model.getProductFile() + " is a source product.");
+                    return;
+                }
+            }
         }
         super.onApply();
     }

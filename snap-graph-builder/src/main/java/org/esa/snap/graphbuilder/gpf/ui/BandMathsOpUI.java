@@ -5,8 +5,15 @@ import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.datamodel.ProductNodeList;
 import org.esa.snap.core.dataop.barithm.BandArithmetic;
+import org.esa.snap.core.dataop.barithm.ProductNamespacePrefixProvider;
 import org.esa.snap.core.gpf.common.BandMathsOp;
+import org.esa.snap.core.jexp.Namespace;
 import org.esa.snap.core.jexp.ParseException;
+import org.esa.snap.core.jexp.Symbol;
+import org.esa.snap.core.jexp.Term;
+import org.esa.snap.core.jexp.WritableNamespace;
+import org.esa.snap.core.jexp.impl.ParserImpl;
+import org.esa.snap.core.jexp.impl.SymbolFactory;
 import org.esa.snap.core.param.ParamChangeEvent;
 import org.esa.snap.core.param.ParamChangeListener;
 import org.esa.snap.core.param.ParamProperties;
@@ -25,8 +32,14 @@ import javax.swing.SwingUtilities;
 import java.awt.GridBagConstraints;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Vector;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
 User interface for BandMaths Operator
@@ -34,6 +47,8 @@ User interface for BandMaths Operator
 public class BandMathsOpUI extends BaseOperatorUI {
 
     private static final String _PARAM_NAME_BAND = "targetBand";
+    // a name with a source prefix that is not a product number ($1.)
+    private static final Pattern PREFIXED_NAME = Pattern.compile("\\$[A-Za-z_][\\w.]*");
 
     private Parameter paramBand = null;
     private Parameter paramBandType = null;
@@ -128,8 +143,16 @@ public class BandMathsOpUI extends BaseOperatorUI {
         final String expression = paramExpression.getValueAsText();
         if (expression == null || expression.trim().isEmpty())
             return new UIValidation(UIValidation.State.ERROR, "Expression is empty");
-        if(!(targetProduct == null || isValidExpression()))
-            return new UIValidation(UIValidation.State.ERROR, "Expression is invalid. "+ errorText);
+        // without usable products (not connected, or disposed after a run) the bands are unknown
+        if (hasUsableSourceProducts()) {
+            if (!isValidExpression(expression))
+                return new UIValidation(UIValidation.State.ERROR, "Expression is invalid. "+ errorText);
+            for (BandMathsOp.BandDescriptor extraBand : extraBandDescriptors) {
+                if (!isValidExpression(extraBand.expression))
+                    return new UIValidation(UIValidation.State.ERROR, "Expression of band " + extraBand.name +
+                            " is invalid. " + errorText);
+            }
+        }
         return new UIValidation(UIValidation.State.OK, "");
     }
 
@@ -324,25 +347,75 @@ public class BandMathsOpUI extends BaseOperatorUI {
         };
     }
 
-    private boolean isValidExpression() {
+    private boolean isValidExpression(final String expression) {
         errorText = "";
-        final Product[] products = getCompatibleProducts();
-        if (products == null || products.length == 0) {
+        if (expression == null || expression.trim().isEmpty()) {
+            errorText = "It is empty.";
             return false;
         }
-
-        String expression = paramExpression.getValueAsText();
-        if (expression == null || expression.length() == 0) {
-            return false;
-        }
-
         try {
-            BandArithmetic.parseExpression(expression, products, 0);
-        } catch (ParseException e) {
+            final Term term = new ParserImpl(createNamespace(expression), true).parse(expression);
+            if (!BandArithmetic.areRastersEqualInSize(term)) {
+                errorText = "Referenced rasters must be of same size";
+                return false;
+            }
+        } catch (ParseException | IllegalArgumentException e) {
             errorText = e.getMessage();
             return false;
         }
         return true;
+    }
+
+    /**
+     * The symbols BandMathsOp knows: the rasters of the source products and the variables of the graph. The operator
+     * also accepts the names of the graph's sources as prefix ({@code $sourceProduct.1.band}). These names are not
+     * known here, so any such prefix is accepted if one of the products has the raster.
+     */
+    private Namespace createNamespace(final String expression) {
+        final Set<String> prefixes = new LinkedHashSet<>();
+        final Matcher matcher = PREFIXED_NAME.matcher(expression);
+        while (matcher.find()) {
+            final String name = matcher.group();
+            for (int dot = name.indexOf('.'); dot > 0; dot = name.indexOf('.', dot + 1)) {
+                prefixes.add(name.substring(0, dot + 1));
+            }
+        }
+        final List<ProductNamespacePrefixProvider> providers = new ArrayList<>();
+        providers.add(BandArithmetic::getProductNodeNamePrefix);
+        for (String prefix : prefixes) {
+            providers.add(product -> prefix);
+        }
+        final WritableNamespace namespace = BandArithmetic.createDefaultNamespace(sourceProducts, 0,
+                providers.toArray(new ProductNamespacePrefixProvider[0]));
+        final Object variables = paramMap.get("variables");
+        if (variables instanceof BandMathsOp.Variable[]) {
+            for (BandMathsOp.Variable variable : (BandMathsOp.Variable[]) variables) {
+                registerVariable(namespace, variable);
+            }
+        }
+        return namespace;
+    }
+
+    private static void registerVariable(final WritableNamespace namespace, final BandMathsOp.Variable variable) {
+        if (variable == null || variable.name == null || variable.type == null || variable.value == null) {
+            throw new IllegalArgumentException("A variable has no name, type or value");
+        }
+        final int type = ProductData.getType(variable.type);
+        final Symbol symbol;
+        try {
+            if (ProductData.isFloatingPointType(type)) {
+                symbol = SymbolFactory.createConstant(variable.name, Double.parseDouble(variable.value));
+            } else if (ProductData.isIntType(type)) {
+                symbol = SymbolFactory.createConstant(variable.name, Long.parseLong(variable.value));
+            } else if ("boolean".equals(variable.type)) {
+                symbol = SymbolFactory.createConstant(variable.name, Boolean.parseBoolean(variable.value));
+            } else {
+                throw new IllegalArgumentException("Illegal type of variable " + variable.name + ": " + variable.type);
+            }
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid value of variable " + variable.name + ": " + variable.value, e);
+        }
+        namespace.registerSymbol(symbol);
     }
 
     private void updateUIState(String parameterName) {

@@ -19,6 +19,9 @@ import org.esa.snap.graphbuilder.rcp.dialogs.GraphBuilderDialog;
 import org.esa.snap.ui.ModelessDialog;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.Arrays;
 import java.util.Map;
 
@@ -73,7 +76,19 @@ public class GraphAction extends OperatorAction {
 
         final GraphBuilderDialog dialog = new GraphBuilderDialog(getAppContext(), getDialogTitle(), getHelpId(), isEditingEnabled());
         addIcon(dialog);
-        dialog.loadGraph(graphFile);
+        // an invalid graph is reported by the dialog; without a graph there is nothing to show
+        try (InputStream in = new FileInputStream(graphFile)) {
+            if (!dialog.loadGraph(in, graphFile)) {
+                dialog.cancelAndRelease();
+                dialog.getJDialog().dispose();
+                return null;
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Unable to load graph " + graphFile + ": " + e.getMessage(), e);
+        }
+        if (isEditingEnabled()) {
+            dialog.setTitle(graphFile.getName());
+        }
         return dialog;
     }
 }

@@ -27,6 +27,8 @@ import javax.swing.JMenuBar;
 import javax.swing.JMenuItem;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
+import javax.swing.event.MenuEvent;
+import javax.swing.event.MenuListener;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.event.ActionEvent;
@@ -69,7 +71,24 @@ public class GraphsMenu {
         fileMenu.add(viewGraphXMLAction);
 
         JMenu graphMenu = new JMenu("Graphs");
-        createGraphMenu(graphMenu, ResourceUtils.getGraphFolder("").toFile());
+        final File graphFolder = ResourceUtils.getGraphFolder("").toFile();
+        createGraphMenu(graphMenu, graphFolder);
+        // graphs saved in the meantime are listed when the menu is opened
+        graphMenu.addMenuListener(new MenuListener() {
+            @Override
+            public void menuSelected(MenuEvent e) {
+                graphMenu.removeAll();
+                createGraphMenu(graphMenu, graphFolder);
+            }
+
+            @Override
+            public void menuDeselected(MenuEvent e) {
+            }
+
+            @Override
+            public void menuCanceled(MenuEvent e) {
+            }
+        });
 
         final JMenuBar menuBar = new JMenuBar();
         menuBar.add(fileMenu);
