@@ -603,3 +603,11 @@ its fix.
 - Subset does not work across the antimeridian. Virtual bands and valid-pixel expressions can refer to bands that were left out.
 - With several swaths and no tie-point grids selected, the tallest swath defines the scene; tie points do not locate the pixels of a wider one
   beyond that width.
+
+## 16. Without the snap-engine branch (2026-12-25)
+
+The desktop changes were merged first; the snap-engine branch may not be. The merged desktop then had a regression: a graph whose header has a
+parameter, or a source without a description, failed to run with a `NullPointerException`, because the header was copied with `GraphIO.write`.
+`GraphExecuter.createHeaderXml` now writes only what processing needs, the target and the sources
+(`testGraphsWithAnyHeaderAreProcessed`). Saving such a graph still fails with the unmodified engine, as before this work. The snap-engine
+fixes in sections 10 to 15 only apply if that branch is merged.

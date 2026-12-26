@@ -562,6 +562,34 @@ public class GraphLifecycleTest {
         assertEquals(xml, ex.getGraphAsString());
     }
 
+    // the engine cannot write these headers, but such graphs must run, also in a batch
+    @Test
+    @STTM("SNAP-4409")
+    public void testGraphsWithAnyHeaderAreProcessed() throws Exception {
+        final File input = createInput("header");
+        final String[] headers = {
+                "<target refid=\"Write\"/>",
+                "<target refid=\"Write\"/><source name=\"a &amp; b\"/>",
+                "<source name=\"s\" description=\"d\" optional=\"true\">x</source>",
+                "<target refid=\"Write\"/><parameters><parameter name=\"p\" type=\"String\"/></parameters>",
+                "<target refid=\"Write\"/><source name=\"s\"/><parameters><parameter name=\"p\" type=\"int\" defaultValue=\"1\"/></parameters>"};
+        for (int i = 0; i < headers.length; i++) {
+            final File out = new File(tmp.getRoot(), "header_out" + i + ".dim");
+            final GraphExecuter ex = load("<header>" + headers[i] + "</header>" + readWrite(input, out.getPath()));
+            for (GraphExecuter graph : new GraphExecuter[]{ex, ex.createBatchCopy()}) {
+                assertTrue(headers[i], graph.initGraph());
+                graph.executeGraph(ProgressMonitor.NULL);
+                graph.disposeGraphContext();
+                assertTrue(headers[i], out.delete());
+            }
+        }
+        final String copy = load("<header>" + headers[1] + "</header>" + readWrite(input, "out.dim")).createBatchCopy().getGraphAsString();
+        assertTrue(copy, copy.contains("<target refid=\"Write\"/>"));
+        assertTrue(copy, copy.contains("<source name=\"a &amp; b\""));
+        assertTrue(load("<header>" + headers[2] + "</header>" + readWrite(input, "out.dim")).createBatchCopy().getGraphAsString()
+                .contains("<source name=\"s\" description=\"d\" optional=\"true\">x</source>"));
+    }
+
     // variables as a part of the value
     @Test
     @STTM("SNAP-4409")

@@ -67,7 +67,7 @@ public class GraphExecuter extends Observable {
     private boolean staleSourceProducts = false;
     // Write nodes of the sub-graphs, known once the graph was initialised
     private volatile List<Node> insertedNodes = Collections.emptyList();
-    // the header of the graph as XML, created when it is copied for the first time
+    // what processing needs of the header of the graph as XML, created when it is copied for the first time
     private String headerXml = null;
     private final static String LAST_GRAPH_PATH = "graphbuilder.last_graph_path";
 
@@ -393,27 +393,38 @@ public class GraphExecuter extends Observable {
     }
 
     /**
-     * @return an empty graph with the id and header of this one
+     * @return an empty graph with the id of this one and what processing needs of its header: the target and the sources
      */
     private Graph createGraphWithHeader() throws GraphException {
         if (graph.getHeader() == null) {
             return new Graph(graph.getId());
         }
         if (headerXml == null) {
-            // the header can only be copied by the parser; without the nodes this is fast
-            final Graph headerGraph = parse(toXml(graph));
-            for (Node n : headerGraph.getNodes()) {
-                headerGraph.removeNode(n.getId());
-            }
-            headerXml = toXml(headerGraph);
+            headerXml = createHeaderXml();
         }
         return parse(headerXml);
     }
 
-    private static String toXml(final Graph graph) throws GraphException {
-        final StringWriter xml = new StringWriter();
-        GraphIO.write(graph, xml);
-        return xml.toString();
+    // a header can only be created by the parser. GraphIO is not used to write it: it fails for a parameter or source
+    // without optional attributes, e.g. a description
+    private String createHeaderXml() {
+        final XppDomElement header = new XppDomElement("header");
+        final HeaderTarget target = graph.getHeader().getTarget();
+        if (target != null && target.getNodeId() != null) {
+            header.createChild("target").setAttribute("refid", target.getNodeId());
+        }
+        for (HeaderSource source : graph.getHeader().getSources()) {
+            final DomElement element = header.createChild("source");
+            element.setAttribute("name", Objects.toString(source.getName(), ""));
+            element.setAttribute("description", Objects.toString(source.getDescription(), ""));
+            element.setAttribute("optional", Boolean.toString(source.isOptional()));
+            element.setValue(Objects.toString(source.getLocation(), ""));
+        }
+        final XppDomElement graphElement = new XppDomElement("graph");
+        graphElement.setAttribute("id", Objects.toString(graph.getId(), ""));
+        graphElement.createChild("version").setValue("1.0");
+        graphElement.addChild(header);
+        return graphElement.toXml();
     }
 
     private static Graph parse(final String xml) throws GraphException {
