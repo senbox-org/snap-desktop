@@ -943,6 +943,7 @@ public class OperatorUiLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void productSetKeepsItsFiles() throws Exception {
+        UiTestSupport.assumeDisplay();
         onEdt(() -> {
             final String[] files = {new File(tmp.getRoot(), "a.dim").getPath(), new File(tmp.getRoot(), "b,c.dim").getPath()};
             final Map<String, Object> params = map("fileList", files.clone());

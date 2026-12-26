@@ -75,6 +75,11 @@ public class UiTestSupport {
         }
     }
 
+    /** Skips the test where there is no display, e.g. on the build server: some components cannot be created there. */
+    public static void assumeDisplay() {
+        org.junit.Assume.assumeFalse("needs a display", java.awt.GraphicsEnvironment.isHeadless());
+    }
+
     public static void onEdt(Runnable r) throws Exception {
         try {
             SwingUtilities.invokeAndWait(r);

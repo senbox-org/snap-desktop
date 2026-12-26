@@ -18,6 +18,7 @@ package org.esa.snap.graphbuilder.gpf.ui;
 import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.ui.crs.OutputGeometryFormModel;
+import org.junit.Before;
 import org.junit.Test;
 
 import java.util.HashMap;
@@ -33,6 +34,11 @@ public class ReprojectionOutputGeometryTest {
 
     private final Map<String, Object> params = new HashMap<>();
     private final ReprojectionUI ui = new ReprojectionUI();
+
+    @Before
+    public void setUp() {
+        assumeDisplay();
+    }
 
     private void open() {
         params.put("crs", "EPSG:32633");

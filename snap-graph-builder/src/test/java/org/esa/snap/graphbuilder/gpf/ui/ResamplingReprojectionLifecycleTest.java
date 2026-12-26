@@ -109,6 +109,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testResampleWidthAndHeight() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = resampleParameters();
         params.put("targetWidth", 80);
         params.put("targetHeight", 30);     // not the ratio of the products
@@ -118,6 +119,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testResampleResolution() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = resampleParameters();
         params.put("targetResolution", 25);
         assertParametersSurvive(new ResamplingUI(), "Resample", params);
@@ -126,6 +128,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testResampleReferenceBandMissingInOtherProduct() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = resampleParameters();
         params.put("referenceBandName", "b2");
         final ResamplingUI ui = new ResamplingUI();
@@ -140,6 +143,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testResampleDefaultKeepsAFractionalResolution() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = new HashMap<>();     // a new node
         final ResamplingUI ui = new ResamplingUI();
         onEdt(() -> {
@@ -155,6 +159,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testResampleWithoutSizeIsAnError() throws Exception {
+        assumeDisplay();
         final ResamplingUI ui = new ResamplingUI();
         onEdt(() -> {
             ui.CreateOpTab("Resample", resampleParameters(), null);
@@ -167,6 +172,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testResampleMethodsPerBand() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = resampleParameters();
         params.put("referenceBandName", "b1");
         params.put("bandResamplings", "b1:Mean:Bicubic,b2:Max:Nearest");
@@ -176,6 +182,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testResampleMethodsPerBandAreRemovedWhenTurnedOff() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = resampleParameters();
         params.put("referenceBandName", "b1");
         params.put("bandResamplings", "b1:Mean:Bicubic,b2:Max:Nearest");
@@ -198,6 +205,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testResampleMethodsPerBandChosenInUiSurviveDisposedProduct() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = resampleParameters();
         params.put("referenceBandName", "b1");
         final ResamplingUI ui = new ResamplingUI();
@@ -218,6 +226,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testResampleResolutionOfUnprojectedProductIsAnErrorNotAnotherSize() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = resampleParameters();
         params.put("targetResolution", 25);
         final Map<String, Object> expected = new HashMap<>(params);
@@ -234,6 +243,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testNewResampleNodeFollowsEachProductUntilTheUserDefinesTheSize() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = new HashMap<>();
         final ResamplingUI ui = new ResamplingUI();
         onEdt(() -> {
@@ -271,6 +281,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testReprojectCrsKinds() throws Exception {
+        assumeDisplay();
         for (String crs : new String[]{"EPSG:32633", "AUTO:42001", CRS.decode("EPSG:32632", true).toWKT(),
                 CRS.decode("EPSG:3035", true).toWKT()}) {
             assertParametersSurvive(new ReprojectionUI(), "Reproject", reprojectParameters(crs));
@@ -280,6 +291,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testReprojectPartialGeometry() throws Exception {
+        assumeDisplay();
         final Map<String, Object> pixelSize = reprojectParameters("EPSG:32633");
         pixelSize.put("pixelSizeX", 25.0);
         pixelSize.put("pixelSizeY", 25.0);
@@ -312,6 +324,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testReprojectFullGeometry() throws Exception {
+        assumeDisplay();
         assertParametersSurvive(new ReprojectionUI(), "Reproject", fullGeometryParameters());
     }
 
@@ -333,6 +346,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testReprojectCrsChosenWithoutSourceIsWritten() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = reprojectParameters("EPSG:32633");
         final ReprojectionUI ui = new ReprojectionUI();
         onEdt(() -> {
@@ -354,6 +368,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testReprojectAutomaticUtmFollowsEachProduct() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = reprojectParameters("EPSG:32633");
         final ReprojectionUI ui = new ReprojectionUI();
         onEdt(() -> {
@@ -373,6 +388,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testReprojectChangedCrsDropsGeometryInOldMapUnits() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = fullGeometryParameters();
         final ReprojectionUI ui = new ReprojectionUI();
         onEdt(() -> {
@@ -392,6 +408,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testReprojectValidatesCrs() throws Exception {
+        assumeDisplay();
         final ReprojectionUI invalid = new ReprojectionUI();
         final ReprojectionUI unselected = new ReprojectionUI();
         final ReprojectionUI auto = new ReprojectionUI();
@@ -420,6 +437,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test(timeout = 60000)
     @STTM("SNAP-4409")
     public void testReprojectShowsAPredefinedCrs() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = reprojectParameters(org.geotools.referencing.CRS.decode("EPSG:32633", true).toWKT());
         final Map<String, Object> expected = nonNull(params);
         final ReprojectionUI ui = new ReprojectionUI();
@@ -434,6 +452,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test(timeout = 60000)
     @STTM("SNAP-4409")
     public void testReprojectShowsCodes() throws Exception {
+        assumeDisplay();
         for (String code : new String[]{"EPSG:32633", "32633", "AUTO:42001", "AUTO:97002"}) {
             final Map<String, Object> params = reprojectParameters(code);
             final ReprojectionUI ui = new ReprojectionUI();
@@ -451,6 +470,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test(timeout = 60000)
     @STTM("SNAP-4409")
     public void testReprojectWritesAutoCodes() throws Exception {
+        assumeDisplay();
         for (String code : new String[]{"AUTO:42001", "AUTO:42002", "AUTO:42003", "AUTO:42004", "AUTO:97001", "AUTO:97002"}) {
             final Map<String, Object> params = reprojectParameters("EPSG:4326");
             final ReprojectionUI ui = new ReprojectionUI();
@@ -473,6 +493,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testReprojectWritesNoCrsForTwoSources() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = reprojectParameters(null);
         final ReprojectionUI ui = new ReprojectionUI();
         onEdt(() -> {
@@ -489,6 +510,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testReprojectKnowsBothNamesOfTheCollocationProduct() throws Exception {
+        assumeDisplay();
         for (String name : new String[]{"collocateWith", "collocationProduct"}) {
             final Map<String, Object> params = reprojectParameters(null);
             final ReprojectionUI ui = new ReprojectionUI();
@@ -505,6 +527,7 @@ public class ResamplingReprojectionLifecycleTest {
     @Test
     @STTM("SNAP-4409")
     public void testReprojectWritesTheCrsForAnUnrelatedSource() throws Exception {
+        assumeDisplay();
         final Map<String, Object> params = reprojectParameters(null);
         final ReprojectionUI ui = new ReprojectionUI();
         onEdt(() -> {
