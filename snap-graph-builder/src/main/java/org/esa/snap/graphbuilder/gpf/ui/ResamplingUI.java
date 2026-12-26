@@ -23,11 +23,8 @@ import com.bc.ceres.swing.binding.ComponentAdapter;
 import com.bc.ceres.swing.binding.internal.ComboBoxAdapter;
 import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.CrsGeoCoding;
-import org.esa.snap.core.datamodel.GeoCoding;
 import org.esa.snap.core.datamodel.Product;
-import org.esa.snap.core.datamodel.ProductNodeGroup;
 import org.esa.snap.core.datamodel.RasterDataNode;
-import org.esa.snap.core.datamodel.TiePointGrid;
 import org.esa.snap.core.gpf.GPF;
 import org.esa.snap.core.gpf.OperatorSpi;
 import org.esa.snap.core.gpf.common.resample.BandResamplingPreset;
@@ -53,12 +50,17 @@ import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
-import java.awt.event.ItemEvent;
-import java.awt.event.ItemListener;
+import java.awt.geom.AffineTransform;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * User interface for Resampling
@@ -79,14 +81,10 @@ public class ResamplingUI extends BaseOperatorUI {
     private final String PYRAMID_LEVELS_PARAMETER_NAME = "resampleOnPyramidLevels";
     private final String BAND_RESAMPLINGS_PARAMETER_NAME = "bandResamplings";
 
-    private ArrayList<String> listBands = new ArrayList();
-    int lastProductWidth = 0;
-    int lastProductHeight = 0;
-    private String referenceBandParam=null;
-
     private JRadioButton referenceBandButton;
     private JRadioButton widthAndHeightButton;
     private JRadioButton resolutionButton;
+    private ButtonGroup targetSizeButtonGroup;
     private ReferenceBandNameBoxPanel referenceBandNameBoxPanel;
     private TargetWidthAndHeightPanel targetWidthAndHeightPanel;
     private TargetResolutionPanel targetResolutionPanel;
@@ -98,10 +96,35 @@ public class ResamplingUI extends BaseOperatorUI {
     private OperatorDescriptor operatorDescriptor;
     private OperatorParameterSupport parameterSupport;
 
-    private boolean updatingTargetWidthAndHeight = false;
+    // How the target size is defined. This is what the graph or the user asked for: a product that does not support
+    // it is reported by validateParameters, it never changes the request (the UI is shared by all products of a batch)
+    enum SizeMode {UNDEFINED, REFERENCE_BAND, WIDTH_AND_HEIGHT, RESOLUTION}
 
+    private SizeMode sizeMode = SizeMode.UNDEFINED;
+    // new node: the size follows the source product until the user defines it
+    private boolean automaticSize = false;
+    private boolean sizeModeChosen = false;
+    private String requestedReferenceBand = null;
+    // components are being filled: their events are not user input
+    private boolean updating = false;
+
+    // methods per band (name -> {downsampling, upsampling}) requested by the graph or the user
+    private final Map<String, String[]> bandMethods = new LinkedHashMap<>();
+    // text of the graph, written back unchanged until the user changes a method
+    private String loadedBandResamplings = null;
+    // rows of the table for the bands of the current product, and their values when the table was filled
     private BandResamplingPreset[] bandResamplingPresets;
-    private OutlineModel mdl = null;
+    private List<String> tableBands = new ArrayList<>();
+    private String tableGrouping = null;
+    private Map<String, String> shownBandMethods = new LinkedHashMap<>();
+
+    // managed parameters as last read or written by this UI: other values in the map are new input to be shown
+    private Map<String, Object> knownParameters = null;
+
+    private static final String[] MANAGED_PARAMETERS = {"referenceBand", "referenceBandName", "targetWidth",
+            "targetHeight", "targetResolution", "upsampling", "downsampling", "flagDownsampling",
+            "upsamplingMethod", "downsamplingMethod", "flagDownsamplingMethod", "resampleOnPyramidLevels",
+            "bandResamplings"};
     private JCheckBox advancedMethodCheckBox;
     private JPanel advancedMethodDefinitionPanel;
     private JPanel loadPresetPanel;
@@ -121,12 +144,9 @@ public class ResamplingUI extends BaseOperatorUI {
         final PropertySet propertySet = parameterSupport.getPropertySet();
         bindingContext = new BindingContext(propertySet);
 
-
-        if (sourceProducts != null) {
-            for (Band band : sourceProducts[0].getBands()) {
-                listBands.add(band.getName());
-            }
-        }
+        // a graph without a size is not completed with a default: it may define the size with $variables
+        automaticSize = parameterMap.isEmpty();
+        knownParameters = null;
 
         initializeOperatorUI(operatorName, parameterMap);
         final JComponent panel = createPanel();
@@ -138,142 +158,225 @@ public class ResamplingUI extends BaseOperatorUI {
 
     @Override
     public void initParameters() {
+        updating = true;
+        try {
+            if (!managedParameters().equals(knownParameters)) {
+                loadParameters();
+                knownParameters = managedParameters();
+            }
+            if (hasUsableSourceProducts()) {
+                showSourceProduct(sourceProducts[0]);
+            }
+            showSizeMode();
+        } finally {
+            updating = false;
+        }
+    }
 
-        final Integer targetWidthParam = (Integer) paramMap.get("targetWidth");
-        final Integer targetHeightParam = (Integer) paramMap.get("targetHeight");
-        final Integer targetResolutionParam = (Integer) paramMap.get("targetResolution");
+    private Map<String, Object> managedParameters() {
+        final Map<String, Object> values = new HashMap<>();
+        for (String key : MANAGED_PARAMETERS) {
+            if (paramMap.get(key) != null) {
+                values.put(key, paramMap.get(key));
+            }
+        }
+        return values;
+    }
 
-        String referenceBandParamAux = (String) paramMap.get("referenceBand");
-        if(referenceBandParamAux == null) referenceBandParamAux = (String) paramMap.get("referenceBandName");
-        referenceBandParam = referenceBandParamAux;
+    private Object getParameter(final String name, final String alias) {
+        return paramMap.get(name) != null ? paramMap.get(name) : paramMap.get(alias);
+    }
 
-        String upsamplingParam = (String) paramMap.get("upsampling");
-        if(upsamplingParam == null) upsamplingParam = (String) paramMap.get(UPSAMPLING_METHOD_PARAMETER_NAME);
+    private void loadParameters() {
+        final Integer targetWidth = (Integer) paramMap.get("targetWidth");
+        final Integer targetHeight = (Integer) paramMap.get("targetHeight");
+        final Integer targetResolution = (Integer) paramMap.get("targetResolution");
+        requestedReferenceBand = (String) getParameter("referenceBand", "referenceBandName");
 
-        String downsamplingParam = (String) paramMap.get("downsampling");
-        if(downsamplingParam == null) downsamplingParam = (String) paramMap.get(DOWNSAMPLING_METHOD_PARAMETER_NAME);
-
-        String flagDownParam = (String) paramMap.get("flagDownsampling");
-        if(flagDownParam == null) flagDownParam = (String) paramMap.get(FLAGDOWNSAMPLING_METHOD_PARAMETER_NAME);
-
-        final Boolean pyramidParam = (Boolean) paramMap.get(PYRAMID_LEVELS_PARAMETER_NAME);
-
-        if(targetWidthParam!=null && targetHeightParam!=null) {
-            widthAndHeightButton.setSelected(true);
-            referenceBandButton.setSelected(false);
-            resolutionButton.setSelected(false);
-            targetResolutionPanel.setEnabled(false);
-            targetWidthAndHeightPanel.setEnabled(true);
-            referenceBandNameBoxPanel.setEnabled(false);
-            targetWidthAndHeightPanel.widthSpinner.setValue(targetWidthParam);
-            targetWidthAndHeightPanel.heightSpinner.setValue(targetHeightParam);
-        } else if (targetResolutionParam!=null) {
-            widthAndHeightButton.setSelected(false);
-            referenceBandButton.setSelected(false);
-            resolutionButton.setSelected(true);
-            targetResolutionPanel.setEnabled(true);
-            targetWidthAndHeightPanel.setEnabled(false);
-            referenceBandNameBoxPanel.setEnabled(false);
-            targetResolutionPanel.resolutionSpinner.setValue(targetResolutionParam);
-        } else if (referenceBandParam!=null) {
-            widthAndHeightButton.setSelected(false);
-            referenceBandButton.setSelected(true);
-            resolutionButton.setSelected(false);
-            targetResolutionPanel.setEnabled(false);
-            targetWidthAndHeightPanel.setEnabled(false);
-            referenceBandNameBoxPanel.setEnabled(true);
-            referenceBandNameBoxPanel.referenceBandNameBox.setSelectedItem(referenceBandParam);
-        } else {
-            widthAndHeightButton.setSelected(false);
-            referenceBandButton.setSelected(false);
-            resolutionButton.setSelected(true);
-            targetResolutionPanel.setEnabled(true);
-            targetWidthAndHeightPanel.setEnabled(false);
-            referenceBandNameBoxPanel.setEnabled(false);
-            targetResolutionPanel.resolutionSpinner.setValue(100);
+        sizeMode = SizeMode.UNDEFINED;
+        if (targetWidth != null && targetHeight != null) {
+            sizeMode = SizeMode.WIDTH_AND_HEIGHT;
+            targetWidthAndHeightPanel.setTargetSize(targetWidth, targetHeight);
+        } else if (targetResolution != null) {
+            sizeMode = SizeMode.RESOLUTION;
+            targetResolutionPanel.resolutionSpinner.setValue(targetResolution);
+        } else if (requestedReferenceBand != null) {
+            sizeMode = SizeMode.REFERENCE_BAND;
+            referenceBandNameBoxPanel.showRequestedBand();
+        }
+        if (sizeMode != SizeMode.UNDEFINED) {
+            automaticSize = false;
         }
 
-        upsamplingCombo.setSelectedItem(upsamplingParam);
-        downsamplingCombo.setSelectedItem(downsamplingParam);
-        flagDownsamplingCombo.setSelectedItem(flagDownParam);
-        pyramidLevelCheckBox.setSelected(pyramidParam);
+        // parameters missing in the graph keep the defaults of the UI (= operator defaults)
+        final Object upsampling = getParameter("upsampling", UPSAMPLING_METHOD_PARAMETER_NAME);
+        if (upsampling != null) upsamplingCombo.setSelectedItem(upsampling);
+        final Object downsampling = getParameter("downsampling", DOWNSAMPLING_METHOD_PARAMETER_NAME);
+        if (downsampling != null) downsamplingCombo.setSelectedItem(downsampling);
+        final Object flagDownsampling = getParameter("flagDownsampling", FLAGDOWNSAMPLING_METHOD_PARAMETER_NAME);
+        if (flagDownsampling != null) flagDownsamplingCombo.setSelectedItem(flagDownsampling);
+        final Boolean pyramidLevels = (Boolean) paramMap.get(PYRAMID_LEVELS_PARAMETER_NAME);
+        pyramidLevelCheckBox.setSelected(pyramidLevels == null || pyramidLevels);
 
-
-        updateResamplingPreset();
-        if (hasSourceProducts()) {
-            reactToSourceProductChange(sourceProducts[0]);
-            referenceBandButton.setEnabled(true);
+        final String bandResamplings = (String) paramMap.get(BAND_RESAMPLINGS_PARAMETER_NAME);
+        loadedBandResamplings = bandResamplings == null || bandResamplings.trim().isEmpty() ? null : bandResamplings;
+        bandMethods.clear();
+        if (loadedBandResamplings != null) {
+            for (BandResamplingPreset preset : ResamplingPreset.loadResamplingPreset(loadedBandResamplings, "graph").getBandResamplingPresets()) {
+                bandMethods.put(preset.getBandName(), new String[]{preset.getDownsamplingAlias(), preset.getUpsamplingAlias()});
+            }
         }
+        advancedMethodCheckBox.setSelected(loadedBandResamplings != null);
+        fillBandMethodTable();
+        showAdvancedState();
+    }
 
+    @Override
+    public Set<String> getAlternativeParameters() {
+        return Set.of("referenceBand", "targetWidth", "targetHeight", "targetResolution");
+    }
+
+    @Override
+    public boolean isAlternativeChosen() {
+        return sizeModeChosen;
     }
 
     @Override
     public UIValidation validateParameters() {
+        final Product product = hasUsableSourceProducts() ? sourceProducts[0] : null;
+        switch (sizeMode) {
+            case REFERENCE_BAND:
+                final String referenceBand = getReferenceBand();
+                if (product != null && referenceBand == null)
+                    return new UIValidation(UIValidation.State.ERROR, "Select a reference band");
+                if (product != null && product.getBand(referenceBand) == null)
+                    return new UIValidation(UIValidation.State.ERROR, "Reference band " + referenceBand +
+                            " does not exist in the source product " + product.getName() + ". Select a reference band.");
+                break;
+            case WIDTH_AND_HEIGHT:
+                if (((Number) targetWidthAndHeightPanel.widthSpinner.getValue()).intValue() < 1 ||
+                        ((Number) targetWidthAndHeightPanel.heightSpinner.getValue()).intValue() < 1)
+                    return new UIValidation(UIValidation.State.ERROR, "Target width and height must be at least 1");
+                break;
+            case RESOLUTION:
+                if (((Number) targetResolutionPanel.resolutionSpinner.getValue()).intValue() < 1)
+                    return new UIValidation(UIValidation.State.ERROR, "Target resolution must be at least 1");
+                if (product != null && !isMapProjected(product))
+                    return new UIValidation(UIValidation.State.ERROR, "The target resolution cannot be used: " +
+                            product.getName() + " is not map projected. Select a reference band or width and height.");
+                break;
+            default:
+                if (!automaticSize) {
+                    // refused by the operator
+                    return new UIValidation(product != null ? UIValidation.State.ERROR : UIValidation.State.WARNING,
+                            "Resample: no target size is defined. Select a reference band, width and height or a resolution.");
+                }
+        }
         return new UIValidation(UIValidation.State.OK, "");
     }
 
     @Override
     public void updateParameters() {
-
-        updateResamplingPreset();
-        paramMap.clear();
-        //if we use always target width and height because this way, there are no errors when changing sources (for example, the name of the band could not be found)
-        if (referenceBandButton.isSelected() /*&& referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem() != null*/) {
-            if(referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem() != null) {
-                referenceBandParam = referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem().toString();
+        if (paramMap == null || advancedMethodCheckBox == null) {
+            return;
+        }
+        // only the parameters of this UI are rewritten; others (e.g. resamplingPreset) are kept
+        for (String key : MANAGED_PARAMETERS) {
+            paramMap.remove(key);
+        }
+        // the operator accepts only one definition of the size
+        if (sizeMode == SizeMode.REFERENCE_BAND) {
+            final String referenceBand = getReferenceBand();
+            if (referenceBand != null) {
+                paramMap.put("referenceBandName", referenceBand);
             }
-            paramMap.put("referenceBandName", referenceBandParam);
-            paramMap.remove("targetResolution");
-            paramMap.remove("targetWidth");
-            paramMap.remove("targetHeight");
-        } else if (widthAndHeightButton.isSelected()) {
+            if (!automaticSize) {
+                requestedReferenceBand = referenceBand;
+            }
+        } else if (sizeMode == SizeMode.WIDTH_AND_HEIGHT) {
             paramMap.put("targetWidth", targetWidthAndHeightPanel.widthSpinner.getValue());
             paramMap.put("targetHeight", targetWidthAndHeightPanel.heightSpinner.getValue());
-            paramMap.remove("targetResolution");
-            paramMap.remove("referenceBandName");
-        } else if (resolutionButton.isSelected()) {
+        } else if (sizeMode == SizeMode.RESOLUTION) {
             paramMap.put("targetResolution", targetResolutionPanel.resolutionSpinner.getValue());
-            paramMap.remove("referenceBandName");
-            paramMap.remove("targetWidth");
-            paramMap.remove("targetHeight");
         }
 
-        if(advancedMethodCheckBox.isSelected() && hasSourceProducts()) {
-            paramMap.put(BAND_RESAMPLINGS_PARAMETER_NAME, generateBandResamplings (sourceProducts[0]));
-        } else {
-            paramMap.remove(BAND_RESAMPLINGS_PARAMETER_NAME);
+        if (advancedMethodCheckBox.isSelected()) {
+            collectBandMethods();
+            final String bandResamplings = loadedBandResamplings != null ? loadedBandResamplings : formatBandMethods();
+            if (!bandResamplings.isEmpty()) {
+                paramMap.put(BAND_RESAMPLINGS_PARAMETER_NAME, bandResamplings);
+            }
         }
         paramMap.put(UPSAMPLING_METHOD_PARAMETER_NAME, upsamplingCombo.getSelectedItem());
         paramMap.put(DOWNSAMPLING_METHOD_PARAMETER_NAME, downsamplingCombo.getSelectedItem());
-        paramMap.put(FLAGDOWNSAMPLING_METHOD_PARAMETER_NAME,flagDownsamplingCombo.getSelectedItem());
+        paramMap.put(FLAGDOWNSAMPLING_METHOD_PARAMETER_NAME, flagDownsamplingCombo.getSelectedItem());
         paramMap.put(PYRAMID_LEVELS_PARAMETER_NAME, pyramidLevelCheckBox.isSelected());
+        knownParameters = managedParameters();
     }
 
-    private String generateBandResamplings(Product sourceProduct) {
-        updateResamplingPreset();
-        String bandResamplingsString = "";
-        for(String bandName : sourceProduct.getBandNames()) {
-            for(BandResamplingPreset bandResamplingPreset : bandResamplingPresets) {
-                if(bandResamplingPreset.getBandName().equals(bandName)){
-                    if(!bandResamplingsString.isEmpty()) {
-                        bandResamplingsString = bandResamplingsString + ResamplingPreset.STRING_SEPARATOR;
-                    }
-                    bandResamplingsString = bandResamplingsString + bandResamplingPreset.getBandName() + BandResamplingPreset.SEPARATOR
-                            + bandResamplingPreset.getDownsamplingAlias() + BandResamplingPreset.SEPARATOR + bandResamplingPreset.getUpsamplingAlias();
-                }
+    /**
+     * The requested band, or the band shown if none was requested.
+     */
+    private String getReferenceBand() {
+        return requestedReferenceBand != null ? requestedReferenceBand :
+                (String) referenceBandNameBoxPanel.referenceBandNameBox.getSelectedItem();
+    }
+
+    private String formatBandMethods() {
+        final StringBuilder text = new StringBuilder();
+        for (Map.Entry<String, String[]> method : bandMethods.entrySet()) {
+            if (text.length() > 0) {
+                text.append(ResamplingPreset.STRING_SEPARATOR);
             }
+            text.append(new BandResamplingPreset(method.getKey(), method.getValue()[0], method.getValue()[1]));
         }
-        return bandResamplingsString;
+        return text.toString();
     }
 
-    private void updateResamplingPreset() {
-        if(bandResamplingPresets == null) {
+    /**
+     * Takes over the methods of the table if the user changed any, or if no band has a method yet. The methods of
+     * bands that the current product does not have are kept for the next product.
+     */
+    private void collectBandMethods() {
+        if (bandResamplingPresets == null) {
             return;
         }
-        for (BandResamplingPreset bandResamplingPreset : bandResamplingPresets) {
-            bandResamplingPreset.setUpsamplingAlias((String) resamplingRowModel.getValueFor(bandResamplingPreset.getBandName(),0));
-            bandResamplingPreset.setDownsamplingAlias((String) resamplingRowModel.getValueFor(bandResamplingPreset.getBandName(),1));
+        final Map<String, String> current = getTableMethods();
+        final boolean undefined = bandMethods.isEmpty() && loadedBandResamplings == null;
+        if (undefined || !current.equals(shownBandMethods)) {
+            for (BandResamplingPreset preset : bandResamplingPresets) {
+                if (tableBands.contains(preset.getBandName())) {
+                    bandMethods.put(preset.getBandName(), new String[]{preset.getDownsamplingAlias(), preset.getUpsamplingAlias()});
+                }
+            }
+            loadedBandResamplings = null;
+            shownBandMethods = current;
         }
+    }
+
+    private Map<String, String> getTableMethods() {
+        final Map<String, String> methods = new LinkedHashMap<>();
+        for (BandResamplingPreset preset : bandResamplingPresets) {
+            if (tableBands.contains(preset.getBandName())) {     // the other rows are groups
+                methods.put(preset.getBandName(), preset.toString());
+            }
+        }
+        return methods;
+    }
+
+    private void fillBandMethodTable() {
+        if (bandResamplingPresets == null) {
+            return;
+        }
+        final String downsampling = String.valueOf(downsamplingCombo.getSelectedItem());
+        final String upsampling = String.valueOf(upsamplingCombo.getSelectedItem());
+        for (BandResamplingPreset preset : bandResamplingPresets) {
+            final String[] method = bandMethods.get(preset.getBandName());
+            preset.setDownsamplingAlias(method != null ? method[0] : downsampling);
+            preset.setUpsamplingAlias(method != null ? method[1] : upsampling);
+        }
+        shownBandMethods = getTableMethods();
+        advancedMethodDefinitionPanel.repaint();
     }
 
     private JComponent createPanel() {
@@ -289,7 +392,7 @@ public class ResamplingUI extends BaseOperatorUI {
         defineTargetResolutionPanelLayout.setVgap(4);
         final JPanel defineTargetSizePanel = new JPanel(defineTargetResolutionPanelLayout);
         defineTargetSizePanel.setBorder(BorderFactory.createTitledBorder("Define size of resampled product"));
-        final ButtonGroup targetSizeButtonGroup = new ButtonGroup();
+        targetSizeButtonGroup = new ButtonGroup();
         referenceBandButton = new JRadioButton("By reference band from source product:");
         referenceBandButton.setToolTipText(REFERENCE_BAND_TOOLTIP_TEXT);
         widthAndHeightButton = new JRadioButton("By target width and height:");
@@ -312,30 +415,9 @@ public class ResamplingUI extends BaseOperatorUI {
         targetResolutionPanel = new TargetResolutionPanel();
         defineTargetSizePanel.add(targetResolutionPanel);
 
-        referenceBandButton.addActionListener(e -> {
-            if (referenceBandButton.isSelected()) {
-                referenceBandNameBoxPanel.setEnabled(true);
-                targetWidthAndHeightPanel.setEnabled(false);
-                targetResolutionPanel.setEnabled(false);
-            }
-        });
-        widthAndHeightButton.addActionListener(e -> {
-            if (widthAndHeightButton.isSelected()) {
-                referenceBandNameBoxPanel.setEnabled(false);
-                targetWidthAndHeightPanel.setEnabled(true);
-                targetResolutionPanel.setEnabled(false);
-            }
-        });
-        resolutionButton.addActionListener(e -> {
-            if (resolutionButton.isSelected()) {
-                referenceBandNameBoxPanel.setEnabled(false);
-                targetWidthAndHeightPanel.setEnabled(false);
-                targetResolutionPanel.setEnabled(true);
-            }
-        });
-
-        referenceBandButton.setSelected(true);
-
+        referenceBandButton.addActionListener(e -> selectSizeMode(SizeMode.REFERENCE_BAND));
+        widthAndHeightButton.addActionListener(e -> selectSizeMode(SizeMode.WIDTH_AND_HEIGHT));
+        resolutionButton.addActionListener(e -> selectSizeMode(SizeMode.RESOLUTION));
 
         final TableLayout tableLayoutMethodDefinition = new TableLayout(1);
         tableLayoutMethodDefinition.setTableAnchor(TableLayout.Anchor.NORTHWEST);
@@ -373,32 +455,7 @@ public class ResamplingUI extends BaseOperatorUI {
         flagDownsamplingMethodPanel.add(flagDownsamplingCombo);
 
         advancedMethodDefinitionPanel = new JPanel(tableLayoutMethodDefinition);
-        if(hasSourceProducts()) {
-            BandsTreeModel myModel = new BandsTreeModel(sourceProducts[0]);
-
-            bandResamplingPresets = new BandResamplingPreset[myModel.getTotalRows()];
-            for(int i = 0 ; i < myModel.getTotalRows() ; i++) {
-                bandResamplingPresets[i] = new BandResamplingPreset(myModel.getRows()[i], (String) paramMap.get(DOWNSAMPLING_METHOD_PARAMETER_NAME), (String) paramMap.get(UPSAMPLING_METHOD_PARAMETER_NAME));
-            }
-
-            //Create the Outline's model, consisting of the TreeModel and the RowModel,
-            resamplingRowModel = new ResamplingRowModel(bandResamplingPresets, myModel);
-            mdl = DefaultOutlineModel.createOutlineModel(
-                    myModel, resamplingRowModel, true, "Bands");
-            //Initialize the Outline object:
-            Outline outline1 = new Outline();
-            //By default, the root is shown, while here that isn't necessary:
-            outline1.setRootVisible(false);
-
-            //Assign the model to the Outline object:
-            outline1.setModel(mdl);
-
-            ResamplingUtils.setUpUpsamplingColumn(outline1,outline1.getColumnModel().getColumn(1), descriptorUp.getDefaultValue().toString());
-            ResamplingUtils.setUpDownsamplingColumn(outline1,outline1.getColumnModel().getColumn(2), descriptorDown.getDefaultValue().toString());
-            JScrollPane tableContainer = new JScrollPane(outline1);
-            advancedMethodDefinitionPanel.add(tableContainer);
-            advancedMethodDefinitionPanel.setVisible(false);
-        }
+        advancedMethodDefinitionPanel.setVisible(false);
 
         //panel load and save button
         loadPresetPanel = createLoadSavePresetPanel();
@@ -433,131 +490,102 @@ public class ResamplingUI extends BaseOperatorUI {
         return parametersPanel;
     }
 
-    private void reactToSourceProductChange(Product product) {
-        if(product != null && hasChangedProductListBand(product)) {
-            BandsTreeModel myModel = new BandsTreeModel(product);
-            boolean changebandResamplingPresets = false;
-            if (bandResamplingPresets == null ){
-                changebandResamplingPresets = true;
-            } else {
-                if(bandResamplingPresets.length != myModel.getTotalRows()) {
-                    changebandResamplingPresets = true;
-                }
-                for(String row : myModel.getRows()) {
-                    if(row.equals("Bands") || product.getAutoGrouping().contains(row)) {
-                        continue;
-                    }
-                    boolean found = false;
-                    for(BandResamplingPreset bandResamplingPreset : bandResamplingPresets) {
-                        if (bandResamplingPreset.getBandName().equals(row) ) {
-                            found = true;
-                            break;
-                        }
-                    }
-                    if(!found) {
-                        changebandResamplingPresets = true;
-                        break;
-                    }
-                }
-            }
-
-            advancedMethodDefinitionPanel.removeAll();
-
-
-            if (changebandResamplingPresets) {
-                bandResamplingPresets = new BandResamplingPreset[myModel.getTotalRows()];
-                for (int i = 0; i < myModel.getTotalRows(); i++) {
-                    bandResamplingPresets[i] = new BandResamplingPreset(myModel.getRows()[i], (String) paramMap.get(DOWNSAMPLING_METHOD_PARAMETER_NAME), (String) paramMap.get(UPSAMPLING_METHOD_PARAMETER_NAME));
-                }
-            }
-
-
-            resamplingRowModel = new ResamplingRowModel(bandResamplingPresets, myModel);
-            mdl = DefaultOutlineModel.createOutlineModel(myModel, resamplingRowModel,
-                                                         true, "Products");
-            //Initialize the Outline object:
-            Outline outline1 = new Outline();
-            outline1.setRootVisible(false);
-            outline1.setModel(mdl);
-
-            ResamplingUtils.setUpUpsamplingColumn(outline1, outline1.getColumnModel().getColumn(1),null);
-            ResamplingUtils.setUpDownsamplingColumn(outline1, outline1.getColumnModel().getColumn(2),null);
-
-            for(BandResamplingPreset bandResamplingPreset : bandResamplingPresets) {
-                resamplingRowModel.setValueFor(bandResamplingPreset.getBandName(),0,bandResamplingPreset.getUpsamplingAlias());
-                resamplingRowModel.setValueFor(bandResamplingPreset.getBandName(),1,bandResamplingPreset.getDownsamplingAlias());
-                advancedMethodDefinitionPanel.repaint();
-            }
-
-            JScrollPane tableContainer = new JScrollPane(outline1);
-            advancedMethodDefinitionPanel.add(tableContainer);
-            advancedMethodDefinitionPanel.revalidate();
-            advancedMethodDefinitionPanel.setVisible(advancedMethodCheckBox.isSelected());
-        }
-        if(hasChangedProductListBand(product)) {
-            updateListBands(product);
-            referenceBandNameBoxPanel.reactToSourceProductChange(product);
-        }
-        if(hasChangedProductSize(product)) {
-            updateProductSize(product);
-            targetWidthAndHeightPanel.reactToSourceProductChange(product);
-            targetResolutionPanel.reactToSourceProductChange(product);
-        }
-
-        if (product != null) {
-            referenceBandButton.setEnabled(product.getBandNames().length > 0);
-
-            final ProductNodeGroup<Band> productBands = product.getBandGroup();
-            final ProductNodeGroup<TiePointGrid> productTiePointGrids = product.getTiePointGridGroup();
-            double xOffset = Double.NaN;
-            double yOffset = Double.NaN;
-            if (productBands.getNodeCount() > 0) {
-                xOffset = productBands.get(0).getImageToModelTransform().getTranslateX();
-                yOffset = productBands.get(0).getImageToModelTransform().getTranslateY();
-            } else if (productTiePointGrids.getNodeCount() > 0) {
-                xOffset = productTiePointGrids.get(0).getImageToModelTransform().getTranslateX();
-                yOffset = productTiePointGrids.get(0).getImageToModelTransform().getTranslateY();
-            }
-            boolean allowToSetWidthAndHeight = true;
-            if (!Double.isNaN(xOffset) && !Double.isNaN(yOffset)) {
-                allowToSetWidthAndHeight = allOffsetsAreEqual(productBands, xOffset, yOffset) &&
-                        allOffsetsAreEqual(productTiePointGrids, xOffset, yOffset);
-            }
-            widthAndHeightButton.setEnabled(allowToSetWidthAndHeight);
-            final GeoCoding sceneGeoCoding = product.getSceneGeoCoding();
-
-            boolean resolutionEnable = sceneGeoCoding != null && sceneGeoCoding instanceof CrsGeoCoding;
-            resolutionButton.setEnabled(resolutionEnable);
-            if(resolutionButton.isSelected() && !resolutionEnable) {
-                targetResolutionPanel.setEnabled(false);
-                targetWidthAndHeightPanel.setEnabled(true);
-                widthAndHeightButton.setSelected(true);
-            }
-
-        }
+    /**
+     * The user defines the size.
+     */
+    private void selectSizeMode(final SizeMode mode) {
+        automaticSize = false;
+        sizeModeChosen = true;
+        sizeMode = mode;
+        showSizeMode();
     }
 
-    private RasterDataNode getAnyRasterDataNode(Product product) {
-        RasterDataNode node = null;
-        if (product != null) {
-            final ProductNodeGroup<Band> bandGroup = product.getBandGroup();
-            if (bandGroup.getNodeCount() == 0) {
-                final ProductNodeGroup<TiePointGrid> tiePointGridGroup = product.getTiePointGridGroup();
-                if (tiePointGridGroup.getNodeCount() > 0) {
-                    node = tiePointGridGroup.get(0);
-                }
-            } else {
-                node = bandGroup.get(0);
-            }
+    private void showSizeMode() {
+        if (sizeMode == SizeMode.UNDEFINED) {
+            targetSizeButtonGroup.clearSelection();
+        } else {
+            referenceBandButton.setSelected(sizeMode == SizeMode.REFERENCE_BAND);
+            widthAndHeightButton.setSelected(sizeMode == SizeMode.WIDTH_AND_HEIGHT);
+            resolutionButton.setSelected(sizeMode == SizeMode.RESOLUTION);
         }
-        return node;
+        referenceBandNameBoxPanel.setEnabled(sizeMode == SizeMode.REFERENCE_BAND);
+        targetWidthAndHeightPanel.setEnabled(sizeMode == SizeMode.WIDTH_AND_HEIGHT);
+        targetResolutionPanel.setEnabled(sizeMode == SizeMode.RESOLUTION);
     }
 
-    private boolean allOffsetsAreEqual(ProductNodeGroup productNodeGroup, double xOffset, double yOffset) {
-        for (int i = 0; i < productNodeGroup.getNodeCount(); i++) {
-            final double nodeXOffset = ((RasterDataNode) productNodeGroup.get(i)).getImageToModelTransform().getTranslateX();
-            final double nodeYOffset = ((RasterDataNode) productNodeGroup.get(i)).getImageToModelTransform().getTranslateY();
-            if (Math.abs(nodeXOffset - xOffset) > 1e-8 || Math.abs(nodeYOffset - yOffset) > 1e-8) {
+    /**
+     * Shows what depends on the product. The requested parameters are not changed.
+     */
+    private void showSourceProduct(final Product product) {
+        referenceBandButton.setEnabled(product.getNumBands() > 0);
+        widthAndHeightButton.setEnabled(allOffsetsAreEqual(product));
+        resolutionButton.setEnabled(isMapProjected(product));
+
+        if (automaticSize) {
+            // the resolution is an integer: another one (e.g. 1.5 m or degrees) would change the size
+            final double resolution = isMapProjected(product) ? getFinestResolution(product) : 0;
+            sizeMode = resolution >= 1 && Math.abs(resolution - Math.rint(resolution)) < 1e-6 ? SizeMode.RESOLUTION :
+                    allOffsetsAreEqual(product) ? SizeMode.WIDTH_AND_HEIGHT : SizeMode.REFERENCE_BAND;
+        }
+        referenceBandNameBoxPanel.showProduct(product);
+        targetWidthAndHeightPanel.showProduct(product);
+        targetResolutionPanel.showProduct(product);
+        showBandMethods(product);
+    }
+
+    private void showBandMethods(final Product product) {
+        final List<String> bands = Arrays.asList(product.getBandNames());
+        final String grouping = product.getAutoGrouping() != null ? product.getAutoGrouping().toString() : null;
+        if (bandResamplingPresets != null && bands.equals(tableBands) && Objects.equals(grouping, tableGrouping)) {
+            return;
+        }
+        if (advancedMethodCheckBox.isSelected()) {
+            collectBandMethods();
+        }
+        tableBands = bands;
+        tableGrouping = grouping;
+
+        final BandsTreeModel treeModel = new BandsTreeModel(product);
+        final String[] rows = treeModel.getRows();
+        bandResamplingPresets = new BandResamplingPreset[rows.length];
+        for (int i = 0; i < rows.length; i++) {
+            bandResamplingPresets[i] = new BandResamplingPreset(rows[i], null, null);
+        }
+        fillBandMethodTable();
+
+        resamplingRowModel = new ResamplingRowModel(bandResamplingPresets, treeModel);
+        final OutlineModel outlineModel = DefaultOutlineModel.createOutlineModel(treeModel, resamplingRowModel, true, "Bands");
+        final Outline outline = new Outline();
+        outline.setRootVisible(false);
+        outline.setModel(outlineModel);
+        ResamplingUtils.setUpUpsamplingColumn(outline, outline.getColumnModel().getColumn(1), null);
+        ResamplingUtils.setUpDownsamplingColumn(outline, outline.getColumnModel().getColumn(2), null);
+
+        advancedMethodDefinitionPanel.removeAll();
+        advancedMethodDefinitionPanel.add(new JScrollPane(outline));
+        advancedMethodDefinitionPanel.revalidate();
+    }
+
+    private static boolean isMapProjected(final Product product) {
+        return product.getSceneGeoCoding() instanceof CrsGeoCoding;     // condition of the operator
+    }
+
+    private static double getFinestResolution(final Product product) {
+        double resolution = Double.MAX_VALUE;
+        for (Band band : product.getBands()) {
+            resolution = Math.min(resolution, Math.abs(band.getImageToModelTransform().getScaleX()));
+        }
+        return resolution == Double.MAX_VALUE ? 1 : resolution;
+    }
+
+    private static boolean allOffsetsAreEqual(final Product product) {
+        final List<RasterDataNode> nodes = new ArrayList<>(Arrays.asList(product.getBands()));
+        nodes.addAll(Arrays.asList(product.getTiePointGrids()));
+        for (RasterDataNode node : nodes) {
+            final AffineTransform first = nodes.get(0).getImageToModelTransform();
+            final AffineTransform transform = node.getImageToModelTransform();
+            if (Math.abs(transform.getTranslateX() - first.getTranslateX()) > 1e-8 ||
+                    Math.abs(transform.getTranslateY() - first.getTranslateY()) > 1e-8) {
                 return false;
             }
         }
@@ -576,7 +604,12 @@ public class ResamplingUI extends BaseOperatorUI {
             setToolTipText(TARGET_RESOLUTION_TOOLTIP_TEXT);
             resolutionSpinner = new JSpinner(new SpinnerNumberModel(1, 1, Integer.MAX_VALUE, 1));
             resolutionSpinner.setEnabled(false);
-            resolutionSpinner.addChangeListener(e -> updateTargetResolutionTargetWidthAndHeight());
+            resolutionSpinner.addChangeListener(e -> {
+                if (!updating) {
+                    automaticSize = false;
+                }
+                updateTargetResolutionTargetWidthAndHeight();
+            });
             final GridLayout layout = new GridLayout(3, 1);
             layout.setVgap(2);
             setLayout(layout);
@@ -613,36 +646,25 @@ public class ResamplingUI extends BaseOperatorUI {
         }
 
         private void updateTargetResolutionTargetWidthAndHeight() {
-            if (hasSourceProducts()) {
-                final Product selectedProduct = sourceProducts[0];
-                final RasterDataNode node = getAnyRasterDataNode(selectedProduct);
-                int targetWidth = 0;
-                int targetHeight = 0;
-                if (node != null) {
-                    final int resolution = Integer.parseInt(resolutionSpinner.getValue().toString());
-                    final double nodeResolution = node.getImageToModelTransform().getScaleX();
-                    targetWidth = (int) (node.getRasterWidth() * (nodeResolution / resolution));
-                    targetHeight = (int) (node.getRasterHeight() * (nodeResolution / resolution));
-                }
-                targetResolutionTargetWidthLabel.setText("" + targetWidth);
-                targetResolutionTargetHeightLabel.setText("" + targetHeight);
+            String width = "";
+            String height = "";
+            final int resolution = ((Number) resolutionSpinner.getValue()).intValue();
+            if (resolution > 0 && hasUsableSourceProducts() && isMapProjected(sourceProducts[0])) {
+                // computed like the operator does
+                final Product product = sourceProducts[0];
+                final AffineTransform transform = Product.findImageToModelTransform(product.getSceneGeoCoding());
+                width = String.valueOf((int) Math.ceil(product.getSceneRasterWidth() * Math.abs(transform.getScaleX()) / resolution));
+                height = String.valueOf((int) Math.ceil(product.getSceneRasterHeight() * Math.abs(transform.getScaleY()) / resolution));
             }
+            targetResolutionTargetWidthLabel.setText(width);
+            targetResolutionTargetHeightLabel.setText(height);
         }
 
-        private void reactToSourceProductChange(Product product) {
-            if (product != null && !paramMap.containsKey("targetResolution")) {
-                resolutionSpinner.setValue(determineResolutionFromProduct(product));
-            } else if(product == null) {
-                resolutionSpinner.setValue(0);
+        private void showProduct(final Product product) {
+            if (sizeMode != SizeMode.RESOLUTION || automaticSize) {
+                resolutionSpinner.setValue(Math.max(1, (int) Math.round(getFinestResolution(product))));
             }
-        }
-
-        private int determineResolutionFromProduct(Product product) {
-            final RasterDataNode node = getAnyRasterDataNode(product);
-            if (node != null) {
-                return (int) node.getImageToModelTransform().getScaleX();
-            }
-            return 1;
+            updateTargetResolutionTargetWidthAndHeight();
         }
     }
 
@@ -697,40 +719,52 @@ public class ResamplingUI extends BaseOperatorUI {
         }
 
         private void updateTargetWidth() {
-            if (!updatingTargetWidthAndHeight) {
-                updatingTargetWidthAndHeight = true;
-                final int targetWidth = Integer.parseInt(widthSpinner.getValue().toString());
-                final int targetHeight = (int) (targetWidth / targetWidthHeightRatio);
-                heightSpinner.setValue(targetHeight);
-                updatingTargetWidthAndHeight = false;
+            if (!updating) {
+                final int width = ((Number) widthSpinner.getValue()).intValue();
+                setByUser(heightSpinner, width / targetWidthHeightRatio);
             }
         }
 
         private void updateTargetHeight() {
-            if (!updatingTargetWidthAndHeight) {
-                updatingTargetWidthAndHeight = true;
-                final int targetHeight = Integer.parseInt(heightSpinner.getValue().toString());
-                final int targetWidth = (int) (targetHeight * targetWidthHeightRatio);
-                widthSpinner.setValue(targetWidth);
-                updatingTargetWidthAndHeight = false;
+            if (!updating) {
+                final int height = ((Number) heightSpinner.getValue()).intValue();
+                setByUser(widthSpinner, height * targetWidthHeightRatio);
             }
         }
 
-        private void reactToSourceProductChange(Product product) {
-            if (product != null && !(paramMap.containsKey("targetWidth") && paramMap.containsKey("targetHeight"))) {
-                targetWidthHeightRatio = product.getSceneRasterWidth() / (double) product.getSceneRasterHeight();
-                widthSpinner.setValue(product.getSceneRasterWidth());
-                heightSpinner.setValue(product.getSceneRasterHeight());
-
-            } else if(product == null) {
-                targetWidthHeightRatio = 1.0;
-                widthSpinner.setValue(0);
-                heightSpinner.setValue(0);
+        /**
+         * The user changed one side: the other one follows.
+         */
+        private void setByUser(final JSpinner otherSide, final double value) {
+            automaticSize = false;
+            updating = true;
+            try {
+                otherSide.setValue(Math.max(1, (int) Math.round(value)));
+            } finally {
+                updating = false;
             }
-
-            widthHeightRatioLabel.setText(String.format("%.5f", targetWidthHeightRatio));
         }
 
+        private void setTargetSize(final int width, final int height) {
+            widthSpinner.setValue(width);
+            heightSpinner.setValue(height);
+            if (width > 0 && height > 0) {
+                setRatio(width / (double) height);
+            }
+        }
+
+        private void setRatio(final double ratio) {
+            targetWidthHeightRatio = ratio;
+            widthHeightRatioLabel.setText(String.format("%.5f", ratio));
+        }
+
+        private void showProduct(final Product product) {
+            if (sizeMode != SizeMode.WIDTH_AND_HEIGHT || automaticSize) {
+                setTargetSize(product.getSceneRasterWidth(), product.getSceneRasterHeight());
+            } else {
+                setRatio(product.getSceneRasterWidth() / (double) product.getSceneRasterHeight());
+            }
+        }
     }
 
     private class ReferenceBandNameBoxPanel extends JPanel {
@@ -745,7 +779,11 @@ public class ResamplingUI extends BaseOperatorUI {
             setToolTipText(REFERENCE_BAND_TOOLTIP_TEXT);
             referenceBandNameBox = new JComboBox<>();
             referenceBandNameBox.addActionListener(e -> {
-                updateReferenceBandTargetWidthAndHeight();
+                if (!updating) {
+                    automaticSize = false;
+                    requestedReferenceBand = (String) referenceBandNameBox.getSelectedItem();
+                    updateReferenceBandTargetWidthAndHeight();
+                }
             });
             final GridLayout referenceBandNameBoxPanelLayout = new GridLayout(3, 1);
             referenceBandNameBoxPanelLayout.setVgap(2);
@@ -763,7 +801,6 @@ public class ResamplingUI extends BaseOperatorUI {
             referenceBandNameTargetHeightPanel.add(referenceBandTargetHeightLabel);
             add(referenceBandNameTargetWidthPanel);
             add(referenceBandNameTargetHeightPanel);
-            referenceBandNameBox.addActionListener(e -> updateReferenceBandName());
         }
 
         @Override
@@ -774,113 +811,61 @@ public class ResamplingUI extends BaseOperatorUI {
             referenceBandTargetHeightLabel.setEnabled(enabled);
             referenceBandTargetWidthNameLabel.setEnabled(enabled);
             referenceBandTargetHeightNameLabel.setEnabled(enabled);
-            if (enabled) {
-                updateReferenceBandName();
-            }
         }
 
         private void updateReferenceBandTargetWidthAndHeight() {
-            if (referenceBandNameBox.getSelectedItem() != null) {
-                final String bandName = referenceBandNameBox.getSelectedItem().toString();
-                final Band band = sourceProducts[0].getBand(bandName);
-                referenceBandTargetWidthLabel.setText("" + band.getRasterWidth());
-                referenceBandTargetHeightLabel.setText("" + band.getRasterHeight());
-            }
+            final Object selected = referenceBandNameBox.getSelectedItem();
+            final Band band = selected != null && hasUsableSourceProducts() ? sourceProducts[0].getBand(selected.toString()) : null;
+            referenceBandTargetWidthLabel.setText(band != null ? "" + band.getRasterWidth() : "");
+            referenceBandTargetHeightLabel.setText(band != null ? "" + band.getRasterHeight() : "");
         }
 
-        private void updateReferenceBandName() {
-            //updateParameters();
+        /**
+         * Shows the band of the graph while no product is known.
+         */
+        private void showRequestedBand() {
+            referenceBandNameBox.setModel(new DefaultComboBoxModel<>(new String[]{requestedReferenceBand}));
         }
 
-        private void reactToSourceProductChange(Product product) {
-            Object selected = referenceBandNameBox.getSelectedItem();
-            if (selected == null && referenceBandParam != null) {
-                selected = referenceBandParam;
-            }
-            referenceBandNameBox.removeAllItems();
-            String[] bandNames = new String[0];
-            if (product != null) {
-                bandNames = product.getBandNames();
-            }
-
-            referenceBandNameBox.setModel(new DefaultComboBoxModel<>(bandNames));
-            referenceBandNameBox.setEditable(false);
-            if(selected != null) {
-                referenceBandNameBox.setSelectedItem(selected);
+        private void showProduct(final Product product) {
+            referenceBandNameBox.setModel(new DefaultComboBoxModel<>(product.getBandNames()));
+            if (requestedReferenceBand != null) {
+                // a missing band leaves the box empty; the request is kept for the next product
+                final Band band = product.getBand(requestedReferenceBand);
+                referenceBandNameBox.setSelectedItem(band != null ? band.getName() : null);
             }
             updateReferenceBandTargetWidthAndHeight();
         }
     }
 
-    private boolean hasChangedProductSize(Product product) {
-        return !(product.getSceneRasterWidth() == lastProductWidth && product.getSceneRasterHeight() == lastProductHeight);
-    }
-
-    private boolean hasChangedProductListBand(Product product) {
-        if(product.getBands().length != listBands.size()) {
-            return true;
-        }
-
-        for(String bandName : listBands) {
-            if(product.getBand(bandName) == null) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private void updateListBands(Product product) {
-        listBands.clear();
-        if(product == null) {
-            return;
-        }
-        for(Band band : product.getBands()) {
-            listBands.add(band.getName());
-        }
-    }
-
-    private void updateProductSize(Product product) {
-        if(product == null) {
-            lastProductWidth = 0;
-            lastProductHeight = 0;
-            return;
-        }
-        lastProductWidth = product.getSceneRasterWidth();
-        lastProductHeight = product.getSceneRasterHeight();
-    }
-
-
     private JPanel createAdvancedCheckBoxPanel() {
         advancedMethodCheckBox = new JCheckBox("Advanced Method Definition by Band", false);
 
-        advancedMethodCheckBox.addItemListener(new ItemListener() {
-
-            @Override
-            public void itemStateChanged(ItemEvent e) {
-                if(e.getStateChange() == ItemEvent.SELECTED) {
-                    advancedMethodDefinitionPanel.setVisible(true);
-                    advancedMethodDefinitionPanel.validate();
-                    loadPresetPanel.setVisible(true);
-                    upsamplingCombo.setEnabled(false);
-                    downsamplingCombo.setEnabled(false);
-                    flagDownsamplingCombo.setEnabled(false);
-                } else {
-                    advancedMethodDefinitionPanel.setVisible(false);
-                    advancedMethodDefinitionPanel.validate();
-                    loadPresetPanel.setVisible(false);
-                    upsamplingCombo.setEnabled(true);
-                    downsamplingCombo.setEnabled(true);
-                    flagDownsamplingCombo.setEnabled(true);
-                }
-
+        advancedMethodCheckBox.addActionListener(e -> {
+            if (advancedMethodCheckBox.isSelected()) {
+                fillBandMethodTable();
+            } else {
+                // not written any more, but shown again if the user turns it on again
+                collectBandMethods();
+                loadedBandResamplings = null;
             }
+            showAdvancedState();
         });
 
         final JPanel propertyPanel = new JPanel(new GridLayout(1, 1));
         propertyPanel.add(advancedMethodCheckBox);
 
         return propertyPanel;
+    }
+
+    private void showAdvancedState() {
+        final boolean advanced = advancedMethodCheckBox.isSelected();
+        advancedMethodDefinitionPanel.setVisible(advanced);
+        advancedMethodDefinitionPanel.revalidate();
+        loadPresetPanel.setVisible(advanced);
+        upsamplingCombo.setEnabled(!advanced);
+        downsamplingCombo.setEnabled(!advanced);
+        flagDownsamplingCombo.setEnabled(!advanced);
     }
 
     private JPanel createLoadSavePresetPanel() {
@@ -897,6 +882,10 @@ public class ResamplingUI extends BaseOperatorUI {
         loadButton.addActionListener(new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {
+                if (!hasUsableSourceProducts() || bandResamplingPresets == null) {
+                    AbstractDialog.showWarningDialog(panel, "Connect a source product first.", "Resampling preset");
+                    return;
+                }
 
                 SnapFileChooser fileChooser = new SnapFileChooser(SystemUtils.getAuxDataPath().resolve(ResamplingUtils.RESAMPLING_PRESET_FOLDER).toFile());
                 fileChooser.setAcceptAllFileFilterUsed(true);
@@ -925,16 +914,6 @@ public class ResamplingUI extends BaseOperatorUI {
                                 break;
                             }
                             //todo check upsampling and resampling method exist
-
-                            BandResamplingPreset[] bandResamplingPresetsLoaded = resamplingPreset.getBandResamplingPresets().toArray(new BandResamplingPreset[resamplingPreset.getBandResamplingPresets().size()]);
-                            for(BandResamplingPreset loaded : bandResamplingPresetsLoaded) {
-                                for(BandResamplingPreset bandResamplingPreset : bandResamplingPresets) {
-                                    if(bandResamplingPreset.getBandName().equals(loaded.getBandName())) {
-                                        bandResamplingPreset.setUpsamplingAlias(loaded.getUpsamplingAlias());
-                                        bandResamplingPreset.setDownsamplingAlias(loaded.getDownsamplingAlias());
-                                    }
-                                }
-                            }
 
                             for(BandResamplingPreset bandResamplingPreset : resamplingPreset.getBandResamplingPresets()) {
                                 resamplingRowModel.setValueFor(bandResamplingPreset.getBandName(),0,bandResamplingPreset.getUpsamplingAlias());
@@ -965,6 +944,10 @@ public class ResamplingUI extends BaseOperatorUI {
         saveButton.addActionListener(new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {
+                if (!hasUsableSourceProducts() || bandResamplingPresets == null) {
+                    AbstractDialog.showWarningDialog(panel, "Connect a source product first.", "Resampling preset");
+                    return;
+                }
 
                 SnapFileChooser fileChooser = new SnapFileChooser(SystemUtils.getAuxDataPath().resolve(ResamplingUtils.RESAMPLING_PRESET_FOLDER).toFile());
                 fileChooser.setAcceptAllFileFilterUsed(true);
@@ -1003,9 +986,10 @@ public class ResamplingUI extends BaseOperatorUI {
                     }
                 }
                 if(selectedFile != null) {
-                    updateResamplingPreset();
                     ResamplingPreset auxPreset = new ResamplingPreset(selectedFile.getName(),bandResamplingPresets);
-                    auxPreset.saveToFile(selectedFile, sourceProducts[0]);
+                    if (!auxPreset.saveToFile(selectedFile, sourceProducts[0])) {
+                        AbstractDialog.showWarningDialog(panel, "Cannot write " + selectedFile, "Resampling preset");
+                    }
                 }
             }
         });

@@ -29,6 +29,7 @@ import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.JTextField;
 import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * @author Marco Peters
@@ -58,14 +59,27 @@ public class PredefinedCrsForm extends CrsForm {
         }
     }
 
+    /**
+     * Slow: the CRSs are created one after the other until the name is found. Use {@link #selectCrsInfoByCode} if
+     * the code is known.
+     */
     public boolean selectCrsInfoByCrsName(String authCode){
-        if (StringUtils.isNullOrEmpty(authCode) || crsInfoList == null){
+        return !StringUtils.isNullOrEmpty(authCode) && selectCrsInfo(c -> authCode.equals(c.getCrsName()));
+    }
+
+    /**
+     * @param code the authority code, e.g. EPSG:32633
+     * @return false if it is not one of the predefined CRSs
+     */
+    public boolean selectCrsInfoByCode(String code) {
+        return !StringUtils.isNullOrEmpty(code) && selectCrsInfo(c -> code.equals(c.getCrsCode()));
+    }
+
+    private boolean selectCrsInfo(Predicate<CrsInfo> filter) {
+        if (crsInfoList == null) {
             return false;
         }
-        CrsInfo crsInfo =  crsInfoList.stream()
-                .filter(c -> authCode.equals(c.getCrsName()))
-                .findFirst()
-                .orElse(null);
+        CrsInfo crsInfo = crsInfoList.stream().filter(filter).findFirst().orElse(null);
         if (crsInfo != null) {
             selectedCrsInfo = crsInfo;
                 crsCodeField.setText(selectedCrsInfo.toString());
@@ -104,8 +118,8 @@ public class PredefinedCrsForm extends CrsForm {
                                                        predefinedCrsForm,
                                                        ModalDialog.ID_OK_CANCEL, null);
             if (dialog.show() == ModalDialog.ID_OK) {
-                selectedCrsInfo = predefinedCrsForm.getSelectedCrsInfo();
-                if (selectedCrsInfo != null) {
+                if (predefinedCrsForm.getSelectedCrsInfo() != null) {       // else keep the CRS that is shown
+                    selectedCrsInfo = predefinedCrsForm.getSelectedCrsInfo();
                     crsCodeField.setText(selectedCrsInfo.toString());
                     fireCrsChanged();
                 }

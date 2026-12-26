@@ -50,11 +50,14 @@ class CrsInfo implements Comparable<CrsInfo> {
     CrsInfo(String crsCode, CRSAuthorityFactory factory) {
         this.crsCode = crsCode;
         this.factory = factory;
-        getCrsName();
     }
 
     public CoordinateReferenceSystem getCrs(GeoPos referencePos) throws FactoryException {
         return factory.createCoordinateReferenceSystem(crsCode);
+    }
+
+    String getCrsCode() {
+        return crsCode;
     }
 
     @Override
@@ -147,8 +150,19 @@ class CrsInfo implements Comparable<CrsInfo> {
         }
     }
 
-    static List<CrsInfo> generateCRSList() {
-        // todo - (mp/mz) this method takes time (2 sec.) try to speed up
+    private static List<CrsInfo> crsInfos;
+
+    /**
+     * @return the predefined CRSs, as a new list. They are collected once, because this takes seconds.
+     */
+    static synchronized List<CrsInfo> generateCRSList() {
+        if (crsInfos == null) {
+            crsInfos = collectCRSs();
+        }
+        return new ArrayList<>(crsInfos);
+    }
+
+    private static List<CrsInfo> collectCRSs() {
 
         Hints hints = new Hints(Hints.FORCE_LONGITUDE_FIRST_AXIS_ORDER, true);
         Set<CRSAuthorityFactory> factories = ReferencingFactoryFinder.getCRSAuthorityFactories(hints);

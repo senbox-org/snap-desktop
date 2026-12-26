@@ -43,7 +43,7 @@ public class FileListSelection extends AbstractSelection implements Transferable
 
     @Override
     public File getSelectedValue() {
-        return fileList.get(0);
+        return fileList.isEmpty() ? null : fileList.get(0);
     }
 
     @Override
@@ -80,9 +80,13 @@ public class FileListSelection extends AbstractSelection implements Transferable
     public Object getTransferData(final DataFlavor flavor)
             throws UnsupportedFlavorException {
         if (flavor.equals(DataFlavor.javaFileListFlavor)) {
-            return fileList;
+            return new ArrayList<>(fileList);
         } else if (flavor.equals(DataFlavor.stringFlavor)) {
-            return null;
+            final StringBuilder sb = new StringBuilder();
+            for (File file : fileList) {
+                sb.append(file.getAbsolutePath()).append(System.lineSeparator());
+            }
+            return sb.toString();
         } else {
             throw new UnsupportedFlavorException(flavor);
         }

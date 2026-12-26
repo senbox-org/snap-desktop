@@ -23,6 +23,7 @@ import org.openide.modules.ModuleInfo;
 import org.openide.util.Lookup;
 
 import java.util.Arrays;
+import java.util.logging.Level;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -40,7 +41,7 @@ public class OperatorUIRegistry {
         registerOperatorUIs();
     }
 
-    public static OperatorUIRegistry getInstance() {
+    public static synchronized OperatorUIRegistry getInstance() {
         if(instance == null) {
             instance = new OperatorUIRegistry();
         }
@@ -67,8 +68,9 @@ public class OperatorUIRegistry {
             OperatorUIDescriptor operatorUIDescriptor = null;
             try {
                 operatorUIDescriptor = createOperatorUIDescriptor(file);
-            } catch (Exception e) {
-                SystemUtils.LOG.severe(String.format("Failed to create operatorUI from layer.xml path '%s'", file.getPath()));
+            } catch (Exception | LinkageError e) {
+                // one broken plugin must not take down every operator UI
+                SystemUtils.LOG.log(Level.SEVERE, String.format("Failed to create operatorUI from layer.xml path '%s'", file.getPath()), e);
             }
             if (operatorUIDescriptor != null) {
                 // must have only one operatorUI per operator
@@ -92,6 +94,12 @@ public class OperatorUIRegistry {
         Assert.argument(operatorName != null && !operatorName.isEmpty(), "Missing attribute 'operatorName'");
 
         final Class<? extends OperatorUI> operatorUIClass = getClassAttribute(fileObject, "operatorUIClass", OperatorUI.class, false);
+        final String className = (String) fileObject.getAttribute("operatorUIClass");
+        if (operatorUIClass == null && className != null && !className.isEmpty()) {
+            // a typo or a missing module would otherwise silently give the generic UI
+            SystemUtils.LOG.severe(String.format("OperatorUI class '%s' of '%s' (layer.xml path '%s') not found; the default UI is used",
+                                                 className, operatorName, fileObject.getPath()));
+        }
 
         Boolean disableFromGraphBuilder = false;
         try {
@@ -128,9 +136,6 @@ public class OperatorUIRegistry {
         if (reg != null) {
             OperatorUIDescriptor desc = reg.getOperatorUIDescriptor(operatorName);
             if (desc != null) {
-                if(desc.disableFromGraphBuilder()) {
-                    SystemUtils.LOG.warning(operatorName + " disabled from GraphBuilder");
-                }
                 return !desc.disableFromGraphBuilder();
             }
         }
@@ -156,7 +161,7 @@ public class OperatorUIRegistry {
         if (systemClassLoader != null) {
             try {
                 return checkType(systemClassLoader.loadClass(className), attributeName, expectedType);
-            } catch (ClassNotFoundException e) {
+            } catch (ClassNotFoundException | LinkageError e) {
                 // fall back to probing the module class loaders
             }
         }
@@ -166,7 +171,7 @@ public class OperatorUIRegistry {
             if (module.isEnabled()) {
                 try {
                     return checkType(module.getClassLoader().loadClass(className), attributeName, expectedType);
-                } catch (ClassNotFoundException e) {
+                } catch (ClassNotFoundException | LinkageError e) {
                     // it's ok, continue
                 }
             }

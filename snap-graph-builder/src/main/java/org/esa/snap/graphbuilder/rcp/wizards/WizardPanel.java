@@ -109,6 +109,14 @@ public abstract class WizardPanel extends JPanel {
     public void finish() {
     }
 
+    /**
+     * Releases the resources of the panel (listeners registered with the application, products it opened) and
+     * cancels processing it started. Called when the panel is replaced or the wizard is closed. Overrides should
+     * call super.dispose().
+     */
+    public void dispose() {
+    }
+
     protected static void showErrorMsg(String msg) {
         Dialogs.showError("Oops!", msg);
     }
@@ -119,6 +127,7 @@ public abstract class WizardPanel extends JPanel {
         final JTextArea textPane = new JTextArea();
         textPane.setBackground(textPanel.getBackground());
         textPane.setText(text);
+        textPane.setEditable(false);
         textPanel.add(textPane, BorderLayout.NORTH);
         return textPanel;
     }
@@ -162,6 +171,26 @@ public abstract class WizardPanel extends JPanel {
      */
     public abstract WizardPanel getNextPanel();
 
+    /**
+     * Called when processing of this panel has ended successfully: the wizard leaves the processing state and is
+     * closed if the panel was finishing.
+     */
+    protected void processingDone() {
+        processingStateChanged(false);
+        if (finishing && getOwner() != null) {
+            getOwner().dispose();
+        }
+    }
+
+    /**
+     * Tells the wizard whether this panel processes (Previous/Next/Finish are disabled meanwhile).
+     */
+    protected void processingStateChanged(final boolean processing) {
+        if (getOwner() != null) {
+            getOwner().setProcessing(processing);
+        }
+    }
+
     public File[] getTargetFileList() {
         return targetFileList;
     }
@@ -169,22 +198,20 @@ public abstract class WizardPanel extends JPanel {
     public class GraphProcessListener implements GraphBuilderDialog.ProcessingListener {
         public void notifyMSG(final MSG msg, final String text) {
             if (msg.equals(MSG.DONE)) {
-                getOwner().updateState();
-
-                if (finishing) {
-                    getOwner().dispose();
-                }
+                processingDone();
+            } else if (msg.equals(MSG.STARTED)) {
+                processingStateChanged(true);
+            } else if (msg.equals(MSG.UPDATE)) {
+                // processing failed or was cancelled: the wizard stays open and can be used again
+                finishing = false;
+                processingStateChanged(false);
             }
         }
 
         public void notifyMSG(final MSG msg, final File[] fileList) {
             if (msg.equals(MSG.DONE)) {
                 targetFileList = fileList;
-                getOwner().updateState();
-
-                if (finishing) {
-                    getOwner().dispose();
-                }
+                processingDone();
             }
         }
     }
@@ -193,12 +220,13 @@ public abstract class WizardPanel extends JPanel {
         public void notifyMSG(final BatchMSG msg, final File[] inputFileList, final File[] outputFileList) {
             if (msg.equals(BatchMSG.DONE)) {
                 targetFileList = outputFileList;
-                getOwner().updateState();
+                processingDone();
             }
         }
 
         public void notifyMSG(final BatchMSG msg, final String text) {
-            if (msg.equals(BatchMSG.UPDATE)) {
+            if (msg.equals(BatchMSG.STARTED)) {
+                processingStateChanged(true);
             }
         }
     }

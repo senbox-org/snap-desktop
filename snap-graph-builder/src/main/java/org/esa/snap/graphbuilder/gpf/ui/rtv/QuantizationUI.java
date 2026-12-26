@@ -20,15 +20,11 @@ import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
-import java.awt.event.ActionEvent;
-import java.awt.event.ActionListener;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
 import javax.media.jai.util.Range;
 import javax.swing.JButton;
-import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -47,11 +43,13 @@ import org.esa.snap.ui.AppContext;
  */
 public class QuantizationUI extends BaseOperatorUI {
 
-	private final JComboBox<String> bandCombo = new JComboBox<>();
+	private final SourceBandBox bandCombo = new SourceBandBox();
 
 	private final IntervalsTablePanel intervalsTablePanel = new IntervalsTablePanel();
 
-	
+	// value of the parameter as last read or written: another value is new input
+	private Object knownIntervals = null;
+
 	@Override
 	public JComponent CreateOpTab(String operatorName, Map<String, Object> parameterMap, AppContext appContext) {
 
@@ -61,58 +59,32 @@ public class QuantizationUI extends BaseOperatorUI {
 
 		initParameters();
 
-		bandCombo.addActionListener(new ActionListener() {
-			@Override
-			public void actionPerformed(ActionEvent e) {
-				if (bandCombo.isEnabled()) {
-					updateParametersBand();
-				}
-			}
-		});
-		
 		return new JScrollPane(panel);
 	}
 
 	@Override
 	public void initParameters() {
-		if (sourceProducts == null)
-			return;
+		bandCombo.load(paramMap, hasUsableSourceProducts() ? sourceProducts[0] : null);
 
-		final String[] availableBands = getBandNames();
-		final String  strSelectedBand = bandCombo.getSelectedItem() != null ?  (String)bandCombo.getSelectedItem()
-											:paramMap.get("bandName") != null ?  (String)paramMap.get("bandName") : null;
-		bandCombo.setEnabled(false);
-		bandCombo.removeAllItems();
-		for (String s : availableBands) {
-			bandCombo.addItem(s);
+		final Map<Integer, Range> intervals = (Map<Integer, Range>) paramMap.get("intervalsMap");
+		if (intervals != null && !intervals.isEmpty() && !intervals.equals(knownIntervals)) {
+			intervalsTablePanel.setIntervalsMap(intervals);
+			knownIntervals = new HashMap<>(intervals);
 		}
-		bandCombo.setSelectedItem(null);
-		bandCombo.setEnabled(true);
-		if (strSelectedBand != null) {
-			if (Arrays.stream(availableBands).filter(b-> b.equalsIgnoreCase(strSelectedBand)).count() > 0){
-				bandCombo.setSelectedItem(strSelectedBand);
-			}else{
-				paramMap.remove("bandName");
-			}
-		}
-		intervalsTablePanel.setEnabled(false);
-		Map<Integer, Range>  lastIntervalsMap = intervalsTablePanel.getIntervalsMap();
-		Map<Integer, Range> paramsIntervalsMap = (Map<Integer, Range>) paramMap.get("intervalsMap");
-		if (lastIntervalsMap == null || lastIntervalsMap.isEmpty()) {
-			if (paramsIntervalsMap != null && !paramsIntervalsMap.isEmpty()) {
-				intervalsTablePanel.setIntervalsMap(paramsIntervalsMap);
-			}
-		}
-		intervalsTablePanel.setEnabled(true);
 	}
 
 	@Override
 	public UIValidation validateParameters() {
-		if (getBandNames().length == 0) {
+		if (hasUsableSourceProducts()) {
+			final String bandError = bandCombo.getErrorMessage(sourceProducts[0]);
+			if (bandError != null) {
+				return new UIValidation(UIValidation.State.ERROR, bandError);
+			}
+		} else if (intervalsTablePanel.isEmpty()) {
 			// Graph not initialized
 			return new UIValidation(UIValidation.State.OK, "");
 		}
-		
+
 		if (!intervalsTablePanel.validateIntervals()) {
 			String errorMessage = intervalsTablePanel.getLastErrorMessage();
 			if (errorMessage == null || errorMessage.isBlank()) {
@@ -126,27 +98,24 @@ public class QuantizationUI extends BaseOperatorUI {
 	}
 
 	@Override
-	public void updateParameters() {
-		if (this.hasSourceProducts()) {
-			updateParametersBand();
-			updateIntervalsMap();
-		}
+	public boolean hasInvalidInput() {
+		// the operator accepts e.g. open-ended intervals of a graph: only what differs from the parameters is not processed
+		return !intervalsTablePanel.isEmpty() && !intervalsTablePanel.validateIntervals() &&
+				!intervalsTablePanel.shows((Map<Integer, Range>) paramMap.get("intervalsMap"));
 	}
 
-	private void updateParametersBand() {
-		String strSelectedBand = (String) bandCombo.getSelectedItem();
-		if (strSelectedBand != null && !strSelectedBand.isBlank()) {
-			paramMap.remove("bandName");
-			paramMap.put("bandName", (String) bandCombo.getSelectedItem());
+	@Override
+	public void updateParameters() {
+		bandCombo.store(paramMap);
+		final Map<Integer, Range> intervals = intervalsTablePanel.getIntervalsMap();
+		if (intervals == null && !intervalsTablePanel.isEmpty()) {
+			return;		// a row is invalid, reported by validateParameters: the last valid intervals are kept
 		}
-	}
-	private void updateIntervalsMap() {
-		if(intervalsTablePanel.isEnabled()) {
-			Map<Integer, Range> lastIntervalsMap = intervalsTablePanel.getIntervalsMap();
-			if (lastIntervalsMap != null && !lastIntervalsMap.isEmpty()) {
-				paramMap.remove("intervalsMap");
-				paramMap.put("intervalsMap", lastIntervalsMap);
-			}
+		paramMap.remove("intervalsMap");
+		knownIntervals = null;
+		if (intervals != null) {
+			paramMap.put("intervalsMap", new HashMap<>(intervals));
+			knownIntervals = new HashMap<>(intervals);
 		}
 	}
 
@@ -190,6 +159,7 @@ public class QuantizationUI extends BaseOperatorUI {
 			final GridBagConstraints gbc = DialogUtils.createGridBagConstraints();
 
 			initTable();
+			deleteButton.setEnabled(false);	// until a row is selected
 
 			gbc.gridx = 0;
 			gbc.gridwidth = 1;
@@ -215,6 +185,10 @@ public class QuantizationUI extends BaseOperatorUI {
 				int r = intervalsTable.getSelectedRow();
 				if (r == -1) {
 					return;
+				}
+				if (intervalsTable.isEditing()) {
+					// the editor would write its value into the row that takes the place of the deleted one
+					intervalsTable.getCellEditor().cancelCellEditing();
 				}
 				final DefaultTableModel tm = (DefaultTableModel) intervalsTable.getModel();
 				tm.removeRow(r);
@@ -259,8 +233,32 @@ public class QuantizationUI extends BaseOperatorUI {
 		 * @return the intervalsMap
 		 */
 		public Map<Integer, Range> getIntervalsMap() {
-			validateIntervals();
-			return this.intervalsMap;
+			// null when the table is empty or invalid: never a partial or stale map
+			return validateIntervals() ? this.intervalsMap : null;
+		}
+
+		public boolean isEmpty() {
+			return intervalsTable.getRowCount() == 0;
+		}
+
+		public boolean shows(final Map<Integer, Range> intervals) {
+			if (intervals == null || intervals.size() != intervalsTable.getRowCount()) {
+				return false;
+			}
+			final Map<Integer, Range> remaining = new HashMap<>(intervals);
+			for (int i = 0; i < intervalsTable.getRowCount(); i++) {
+				try {
+					final Range range = remaining.remove(Integer.parseInt(intervalsTable.getValueAt(i, 2).toString()));
+					if (range == null ||
+							Double.compare(Double.parseDouble(intervalsTable.getValueAt(i, 0).toString()), ((Number) range.getMinValue()).doubleValue()) != 0 ||
+							Double.compare(Double.parseDouble(intervalsTable.getValueAt(i, 1).toString()), ((Number) range.getMaxValue()).doubleValue()) != 0) {
+						return false;
+					}
+				} catch (NumberFormatException | NullPointerException e) {
+					return false;
+				}
+			}
+			return true;
 		}
 
 		public void setIntervalsMap(Map<Integer, Range> intervalsMap){
@@ -271,6 +269,9 @@ public class QuantizationUI extends BaseOperatorUI {
 
 		private void loadIntervalsTable(){
 			final DefaultTableModel tm = (DefaultTableModel) intervalsTable.getModel();
+			if (intervalsTable.isEditing()) {
+				intervalsTable.getCellEditor().cancelCellEditing();
+			}
 			int nbRows = tm.getRowCount();
 			for (int i = nbRows - 1; i >=0; i--) {
 				tm.removeRow(i);
@@ -292,15 +293,23 @@ public class QuantizationUI extends BaseOperatorUI {
 		 * @return true if the intervals are valid, false if not.
 		 */
 		public boolean validateIntervals() {
+			if (intervalsTable.isEditing() && intervalsTable.getCellEditor() != null) {
+				intervalsTable.getCellEditor().stopCellEditing();	// the cell being edited counts
+			}
 			if (intervalsTable.getRowCount() == 0) {
 				lastErrorMessage = "At least one interval is required";
 				return false;
 			}
-			this.intervalsMap.clear();
+			// validated into a new map: the current intervals are only replaced if all rows are valid
+			final Map<Integer, Range> intervalsMap = new HashMap<>();
 			for (int i = 0; i < intervalsTable.getRowCount(); i++) {
 				try {
 					final double min = Double.parseDouble(intervalsTable.getValueAt(i, 0).toString());
 					final double max = Double.parseDouble(intervalsTable.getValueAt(i, 1).toString());
+					if (!Double.isFinite(min) || !Double.isFinite(max)) {
+						lastErrorMessage = "The interval bounds must be finite numbers";
+						return false;
+					}
 					final int value = Integer.parseInt(intervalsTable.getValueAt(i, 2).toString());
 
 					// min must be smaller or equal to max
@@ -334,12 +343,14 @@ public class QuantizationUI extends BaseOperatorUI {
 
 					intervalsMap.put(value, r);
 
-				} catch(NumberFormatException ex) {
+				} catch(NumberFormatException | NullPointerException ex) {
 					lastErrorMessage = "Invalid number: " + ex.getMessage();
 					return false;
 				}
 			}
 
+			this.intervalsMap.clear();
+			this.intervalsMap.putAll(intervalsMap);
 			return true;
 		}
 	}

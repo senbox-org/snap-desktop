@@ -22,6 +22,7 @@ import org.openide.awt.StatusLineElementProvider;
 import org.openide.util.lookup.ServiceProvider;
 
 import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
 import java.awt.Component;
 import java.util.HashMap;
 import java.util.Map;
@@ -42,7 +43,18 @@ public class StatusProgress implements StatusLineElementProvider, ProgressMonito
         return statusPanel;
     }
 
+    /**
+     * May be called from any thread (download threads); the panel and the map are only touched on the EDT.
+     */
     public void notifyMsg(final ProgressMonitorList.Notification msg, final StatusProgressMonitor pm) {
+        if (SwingUtilities.isEventDispatchThread()) {
+            handleMsg(msg, pm);
+        } else {
+            SwingUtilities.invokeLater(() -> handleMsg(msg, pm));
+        }
+    }
+
+    private void handleMsg(final ProgressMonitorList.Notification msg, final StatusProgressMonitor pm) {
         try {
             if (msg.equals(ProgressMonitorList.Notification.ADD)) {
                 final StatusProgressPanel progressPanel = new StatusProgressPanel(pm);
@@ -57,6 +69,8 @@ public class StatusProgress implements StatusLineElementProvider, ProgressMonito
                 }
                 progressPanelMap.remove(pm);
             }
+            statusPanel.revalidate();
+            statusPanel.repaint();
         } catch (Exception e) {
             SystemUtils.LOG.severe("StatusProgress "+e.getMessage());
         }

@@ -56,9 +56,12 @@ public class OpenGraphBuilderAction extends AbstractAction {
         //dialog.getJDialog().setIconImage(IconUtils.esaPlanetIcon.getImage());
         dialog.show();
 
-        InputStream graphFileStream = getClass().getClassLoader().getResourceAsStream("graphs/ReadWriteGraph.xml");
-
-        dialog.loadGraph(graphFileStream, null);
+        try (InputStream graphFileStream = getClass().getClassLoader().getResourceAsStream("graphs/ReadWriteGraph.xml")) {
+            // a missing resource is reported by loadGraph
+            dialog.loadGraph(graphFileStream, null);
+        } catch (java.io.IOException e) {
+            SnapApp.getDefault().handleError("Unable to load the default graph", e);
+        }
         dialog.enableInitialInstructions(true);
     }
 }

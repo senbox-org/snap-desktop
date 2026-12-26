@@ -24,6 +24,8 @@ import java.awt.datatransfer.StringSelection;
 import java.awt.datatransfer.UnsupportedFlavorException;
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -82,9 +84,50 @@ public class ClipboardUtils {
     public static File[] getClipboardFileList() throws IOException, UnsupportedFlavorException {
         final Clipboard clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
         if (clipboard != null) {
-            final List<File> fileList = (List<File>) clipboard.getData(DataFlavor.javaFileListFlavor);
-            return fileList.toArray(new File[fileList.size()]);
+            if (clipboard.isDataFlavorAvailable(DataFlavor.javaFileListFlavor)) {
+                final Object data = clipboard.getData(DataFlavor.javaFileListFlavor);
+                final List<File> files = new ArrayList<>();
+                if (data instanceof List) {
+                    for (Object o : (List<?>) data) {
+                        if (o instanceof File) {
+                            files.add((File) o);
+                        }
+                    }
+                }
+                return files.toArray(new File[0]);
+            }
+            if (clipboard.isDataFlavorAvailable(DataFlavor.stringFlavor)) {
+                final String text = (String) clipboard.getData(DataFlavor.stringFlavor);
+                return parseFileList(text).toArray(new File[0]);
+            }
         }
         return new File[0];
+    }
+
+    /**
+     * Parses a list of files from text: one path or file: URI per line (as produced by file managers and by
+     * {@link FileListSelection}). Lines are trimmed; empty lines and lines starting with '#' are ignored.
+     */
+    public static List<File> parseFileList(final String text) {
+        final List<File> files = new ArrayList<>();
+        if (text == null) {
+            return files;
+        }
+        for (String line : text.split("\\r?\\n|\\r")) {
+            final String value = line.trim();
+            if (value.isEmpty() || value.startsWith("#")) {
+                continue;
+            }
+            if (value.regionMatches(true, 0, "file:", 0, 5)) {
+                try {
+                    files.add(new File(new URI(value)));
+                    continue;
+                } catch (Exception e) {
+                    // not a valid URI: use as path below
+                }
+            }
+            files.add(new File(value));
+        }
+        return files;
     }
 }

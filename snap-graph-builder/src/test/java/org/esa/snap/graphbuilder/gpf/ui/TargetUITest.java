@@ -74,9 +74,11 @@ public class TargetUITest {
     public void testUpdateParameters() {
 
         targetUI.CreateOpTab("testOp", parameterMap, appContext);
-        parameterMap.put(FILE_PARAMETER, defaultProducts[0]);
+        targetUI.setSourceProducts(new Product[]{defaultProducts[0]});
+        targetUI.updateParameters();
 
-        //todo need an existing file?
+        assertEquals("P0.dim", ((File) parameterMap.get(FILE_PARAMETER)).getName());
+        assertEquals("BEAM-DIMAP", parameterMap.get("formatName"));
     }
 
     private class MockAppContext implements AppContext {

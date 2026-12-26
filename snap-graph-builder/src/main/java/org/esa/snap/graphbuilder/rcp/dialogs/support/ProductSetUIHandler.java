@@ -30,7 +30,7 @@ import java.util.List;
 import java.util.StringTokenizer;
 
 /**
- * Replaces ProductSetReader with ReadOp
+ * Replaces ProductSetReader with ReadOp. {@link GraphExecuter} does this in the copy of the graph that is processed.
  */
 public class ProductSetUIHandler {
 
@@ -52,9 +52,16 @@ public class ProductSetUIHandler {
         int cnt = 0;
         for (ProductSetData psData : productSetDataList) {
             final GraphNode sourceNode = graphNodeList.findGraphNode(psData.nodeID);
+            final List<String> readerIds = new ArrayList<>();
             for (String filePath : psData.fileList) {
-
-                replaceProductSetWithReaders(sourceNode, "inserted--" + sourceNode.getID() + "--" + cnt++, filePath);
+                readerIds.add(createReader(insertedPrefix(sourceNode) + cnt++, filePath).getID());
+            }
+            // the readers take the place (and source name) of the product set in each consumer; an empty product
+            // set stays connected so that its own error ("add a source product") is reported
+            if (!readerIds.isEmpty()) {
+                for (GraphNode consumer : graphNodeList.findConnectedNodes(sourceNode)) {
+                    consumer.substituteOperatorSource(sourceNode.getID(), readerIds);
+                }
             }
             if (!psData.fileList.isEmpty()) {
                 removeNode(sourceNode);
@@ -62,6 +69,10 @@ public class ProductSetUIHandler {
             }
         }
         return savedProductSetList.toArray(new GraphNode[savedProductSetList.size()]);
+    }
+
+    static String insertedPrefix(final GraphNode productSetNode) {
+        return "inserted--" + productSetNode.getID() + "--";
     }
 
     private ProductSetData[] findProductSets(final String readerName) {
@@ -80,8 +91,10 @@ public class ProductSetUIHandler {
                         final StringTokenizer st = new StringTokenizer(p.getValue(), ProductSetHandler.SEPARATOR);
                         int length = st.countTokens();
                         for (int i = 0; i < length; i++) {
-                            final String str = st.nextToken().replace(ProductSetHandler.SEPARATOR_ESC, ProductSetHandler.SEPARATOR);
-                            psData.fileList.add(str);
+                            final String str = st.nextToken().replace(ProductSetHandler.SEPARATOR_ESC, ProductSetHandler.SEPARATOR).trim();
+                            if (!str.isEmpty()) {
+                                psData.fileList.add(str);
+                            }
                         }
                         break;
                     }
@@ -92,28 +105,7 @@ public class ProductSetUIHandler {
         return productSetDataList.toArray(new ProductSetData[productSetDataList.size()]);
     }
 
-    void restore() {
-        for (GraphNode multiSrcNode : savedProductSetList) {
-
-            final List<GraphNode> nodesToRemove = new ArrayList<>();
-            for (GraphNode n : graphNodeList.getGraphNodes()) {
-                final String id = n.getID();
-                if (id.startsWith("inserted--" + multiSrcNode.getID()) && id.contains(multiSrcNode.getID())) {
-
-                    graphNodeList.switchConnections(n, multiSrcNode.getID());
-                    nodesToRemove.add(n);
-                }
-            }
-            for (GraphNode r : nodesToRemove) {
-                removeNode(r);
-            }
-
-            graphNodeList.add(multiSrcNode);
-            graph.addNode(multiSrcNode.getNode());
-        }
-    }
-
-    private void replaceProductSetWithReaders(final GraphNode sourceNode, final String id, final String value) {
+    private GraphNode createReader(final String id, final String value) {
 
         final GraphNode newReaderNode = GraphExecuter.createNewGraphNode(graph, graphNodeList,
                 OperatorSpi.getOperatorAlias(ReadOp.class), id);
@@ -130,7 +122,7 @@ public class ProductSetUIHandler {
             config.addChild(formatParam);
         }
 
-        graphNodeList.switchConnections(sourceNode, newReaderNode.getID());
+        return newReaderNode;
     }
 
     private void removeNode(final GraphNode node) {

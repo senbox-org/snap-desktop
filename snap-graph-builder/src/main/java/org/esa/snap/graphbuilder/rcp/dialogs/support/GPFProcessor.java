@@ -28,9 +28,11 @@ import org.esa.snap.core.gpf.graph.GraphProcessor;
 import org.esa.snap.core.gpf.graph.Node;
 
 import java.io.File;
-import java.io.FileReader;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 /**
@@ -41,7 +43,7 @@ public class GPFProcessor {
     private final GraphProcessor processor = new GraphProcessor();
 
     public GPFProcessor(final File graphFile, final Map<String, String> parameterMap) throws GraphException, IOException {
-        graph = readGraph(new FileReader(graphFile), parameterMap);
+        graph = readGraph(new InputStreamReader(new FileInputStream(graphFile), StandardCharsets.UTF_8), parameterMap);
     }
 
     public static Graph readGraph(final Reader fileReader, final Map<String, String> parameterMap)
@@ -59,19 +61,30 @@ public class GPFProcessor {
         final String readOperatorAlias = OperatorSpi.getOperatorAlias(ReadOp.class);
         final Node readerNode = findNode(graph, readOperatorAlias);
         if (readerNode != null) {
-            final DomElement param = new DefaultDomElement("parameters");
-            param.createChild("file").setValue(srcFile.getAbsolutePath());
-            readerNode.setConfiguration(param);
+            // only the input changes; other reader parameters (format, bands, region) are kept
+            setParam(readerNode, "file", srcFile.getAbsolutePath());
         }
 
         final String writeOperatorAlias = OperatorSpi.getOperatorAlias(WriteOp.class);
         final Node writerNode = findNode(graph, writeOperatorAlias);
         if (writerNode != null && tgtFile != null) {
-            final DomElement origParam = writerNode.getConfiguration();
-            origParam.getChild("file").setValue(tgtFile.getAbsolutePath());
+            setParam(writerNode, "file", tgtFile.getAbsolutePath());
             if (format != null)
-                origParam.getChild("formatName").setValue(format);
+                setParam(writerNode, "formatName", format);
         }
+    }
+
+    private static void setParam(final Node node, final String name, final String value) {
+        DomElement config = node.getConfiguration();
+        if (config == null) {
+            config = new DefaultDomElement("parameters");
+            node.setConfiguration(config);
+        }
+        DomElement child = config.getChild(name);
+        if (child == null) {
+            child = config.createChild(name);
+        }
+        child.setValue(value);
     }
 
     public void executeGraph(final ProgressMonitor pm) throws GraphException {

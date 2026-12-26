@@ -27,6 +27,8 @@ import java.awt.*;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Level;
+import javax.swing.SwingWorker;
 
 /**
  * Map Panel
@@ -35,6 +37,10 @@ public abstract class AbstractMapPanel extends WizardPanel {
 
     protected final File[] productFileList;
     protected final File targetFolder;
+
+    private final JLabel messageLabel = new JLabel();
+    // filled by the worker, read when it is done
+    private final List<String> productsWithoutFootprint = new ArrayList<>();
 
     public AbstractMapPanel(final File[] productFileList, final File targetFolder) {
         super("Viewing the footprint");
@@ -78,20 +84,82 @@ public abstract class AbstractMapPanel extends WizardPanel {
         final WorldMapUI worldMapUI = new WorldMapUI();
         this.add(worldMapUI.getWorlMapPane(), BorderLayout.CENTER);
 
-        final List<GeoPos[]> geoBoundariesList = getGeoBoundaries(productFileList);
-        worldMapUI.setAdditionalGeoBoundaries(geoBoundariesList);
+        messageLabel.setName("footprintMessage");
+        messageLabel.setText("Reading the product footprints...");
+        this.add(messageLabel, BorderLayout.SOUTH);
+
+        // reading the products is slow: done off the EDT, the boundaries are shown when ready
+        boundaryWorker = new SwingWorker<List<GeoPos[]>, Object>() {
+            @Override
+            protected List<GeoPos[]> doInBackground() {
+                return getGeoBoundaries(productFileList);
+            }
+
+            @Override
+            protected void done() {
+                if (isCancelled()) {
+                    return;
+                }
+                try {
+                    worldMapUI.setAdditionalGeoBoundaries(get());
+                    showProductsWithoutFootprint();
+                } catch (Exception e) {
+                    messageLabel.setText("The product footprints cannot be shown");
+                    SystemUtils.LOG.log(Level.WARNING, "Unable to show the product boundaries", e);
+                }
+            }
+        };
+        boundaryWorker.execute();
+    }
+
+    private SwingWorker<List<GeoPos[]>, Object> boundaryWorker;
+
+    private void showProductsWithoutFootprint() {
+        if (productsWithoutFootprint.isEmpty()) {
+            messageLabel.setText("");
+            return;
+        }
+        messageLabel.setText(productsWithoutFootprint.size() + " of " + productFileList.length +
+                " products cannot be shown on the map (see tooltip)");
+        messageLabel.setToolTipText("<html>" + String.join("<br>", productsWithoutFootprint) + "</html>");
+    }
+
+    @Override
+    public void dispose() {
+        if (boundaryWorker != null) {
+            boundaryWorker.cancel(false);     // stops reading further products
+        }
+        super.dispose();
     }
 
     private List<GeoPos[]> getGeoBoundaries(final File[] productFileList) {
         final List<GeoPos[]> geoBoundaryList = new ArrayList<>();
         for(File file : productFileList) {
+            if (boundaryWorker != null && boundaryWorker.isCancelled()) {
+                break;
+            }
+            Product product = null;
             try {
-                final Product product = CommonReaders.readProduct(file);
+                product = CommonReaders.readProduct(file);
+                if (product == null) {
+                    SystemUtils.LOG.warning("No reader found for " + file);
+                    productsWithoutFootprint.add(file.getName() + ": no reader found");
+                    continue;
+                }
+                if (product.getSceneGeoCoding() == null) {
+                    productsWithoutFootprint.add(file.getName() + ": not geocoded");
+                    continue;
+                }
                 final int step = Math.max(30, (product.getSceneRasterWidth() + product.getSceneRasterHeight()) / 10);
                 GeoPos[] geoPoints = GeoUtils.createGeoBoundary(product, null, step, true);
                 geoBoundaryList.add(geoPoints);
             } catch (Exception e) {
-                SystemUtils.LOG.severe("Unable to load " + file);
+                SystemUtils.LOG.log(Level.SEVERE, "Unable to load " + file, e);
+                productsWithoutFootprint.add(file.getName() + ": " + e.getMessage());
+            } finally {
+                if (product != null) {
+                    product.dispose();
+                }
             }
         }
         return geoBoundaryList;

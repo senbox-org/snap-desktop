@@ -60,6 +60,12 @@ public abstract class AbstractMultipleInputPanel extends WizardPanel {
         return true;
     }
 
+    @Override
+    public void dispose() {
+        productSetPanel.releaseResources();
+        super.dispose();
+    }
+
     public abstract WizardPanel getNextPanel();
 
     protected String getInstructions() {

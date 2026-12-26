@@ -5,8 +5,15 @@ import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.datamodel.ProductNodeList;
 import org.esa.snap.core.dataop.barithm.BandArithmetic;
+import org.esa.snap.core.dataop.barithm.ProductNamespacePrefixProvider;
 import org.esa.snap.core.gpf.common.BandMathsOp;
+import org.esa.snap.core.jexp.Namespace;
 import org.esa.snap.core.jexp.ParseException;
+import org.esa.snap.core.jexp.Symbol;
+import org.esa.snap.core.jexp.Term;
+import org.esa.snap.core.jexp.WritableNamespace;
+import org.esa.snap.core.jexp.impl.ParserImpl;
+import org.esa.snap.core.jexp.impl.SymbolFactory;
 import org.esa.snap.core.param.ParamChangeEvent;
 import org.esa.snap.core.param.ParamChangeListener;
 import org.esa.snap.core.param.ParamProperties;
@@ -25,8 +32,14 @@ import javax.swing.SwingUtilities;
 import java.awt.GridBagConstraints;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Vector;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
 User interface for BandMaths Operator
@@ -34,6 +47,8 @@ User interface for BandMaths Operator
 public class BandMathsOpUI extends BaseOperatorUI {
 
     private static final String _PARAM_NAME_BAND = "targetBand";
+    // a name with a source prefix that is not a product number ($1.)
+    private static final Pattern PREFIXED_NAME = Pattern.compile("\\$[A-Za-z_][\\w.]*");
 
     private Parameter paramBand = null;
     private Parameter paramBandType = null;
@@ -64,18 +79,28 @@ public class BandMathsOpUI extends BaseOperatorUI {
     @Override
     public void initParameters() {
 
-        Object[] bandDescriptors = (Object[])paramMap.get("targetBands");
+        // the field name is current (written by updateParameters); the alias may be a stale value from the graph
+        Object[] bandDescriptors = (Object[])paramMap.get("targetBandDescriptors");
         if(bandDescriptors == null)
-            bandDescriptors = (Object[])paramMap.get("targetBandDescriptors");
-        if(bandDescriptors != null && bandDescriptors.length > 0) {
+            bandDescriptors = (Object[])paramMap.get("targetBands");
+        if(bandDescriptors != null && bandDescriptors.length > 0 && bandDescriptors[0] instanceof BandMathsOp.BandDescriptor) {
             bandDesc = (BandMathsOp.BandDescriptor)(bandDescriptors[0]);
-            bandDesc.type = ProductData.TYPESTRING_FLOAT32;
+            if (bandDesc.type == null || bandDesc.type.isEmpty()) {
+                bandDesc.type = ProductData.TYPESTRING_FLOAT32;
+            }
+            // only the first band is edited here; further bands of the graph are kept unchanged
+            extraBandDescriptors.clear();
+            for (int i = 1; i < bandDescriptors.length; i++) {
+                if (bandDescriptors[i] instanceof BandMathsOp.BandDescriptor) {
+                    extraBandDescriptors.add((BandMathsOp.BandDescriptor) bandDescriptors[i]);
+                }
+            }
 
             try {
                 paramBand.setValueAsText(bandDesc.name);
                 paramBandType.setValueAsText(bandDesc.type);
                 paramBandUnit.setValueAsText(bandDesc.unit != null ? bandDesc.unit : "");
-                paramNoDataValue.setValueAsText(String.valueOf(bandDesc.noDataValue));
+                paramNoDataValue.setValueAsText(bandDesc.noDataValue != null ? String.valueOf(bandDesc.noDataValue) : "");
                 paramExpression.setValueAsText(bandDesc.expression);
             } catch(Exception e) {
                 SystemUtils.LOG.warning(e.getMessage());
@@ -102,32 +127,85 @@ public class BandMathsOpUI extends BaseOperatorUI {
 
     @Override
     public UIValidation validateParameters() {
-        if(!(targetProduct == null || isValidExpression()))
-            return new UIValidation(UIValidation.State.ERROR, "Expression is invalid. "+ errorText);
+        if (paramBand == null) {
+            return new UIValidation(UIValidation.State.OK, "");
+        }
+        final String name = paramBand.getValueAsText();
+        if (name == null || name.trim().isEmpty())
+            return new UIValidation(UIValidation.State.ERROR, "Target band name not specified");
+        final String type = paramBandType.getValueAsText();
+        if (type == null || !VALID_TYPES.contains(type.trim().toLowerCase()))
+            return new UIValidation(UIValidation.State.ERROR, "Invalid target band type '" + type +
+                    "'. Valid types are " + String.join(", ", VALID_TYPES));
+        final String noData = paramNoDataValue.getValueAsText();
+        if (noData != null && !noData.trim().isEmpty() && parseNoDataValue(noData) == null)
+            return new UIValidation(UIValidation.State.ERROR, "Invalid no-data value '" + noData + "'");
+        final String expression = paramExpression.getValueAsText();
+        if (expression == null || expression.trim().isEmpty())
+            return new UIValidation(UIValidation.State.ERROR, "Expression is empty");
+        // without usable products (not connected, or disposed after a run) the bands are unknown
+        if (hasUsableSourceProducts()) {
+            if (!isValidExpression(expression))
+                return new UIValidation(UIValidation.State.ERROR, "Expression is invalid. "+ errorText);
+            for (BandMathsOp.BandDescriptor extraBand : extraBandDescriptors) {
+                if (!isValidExpression(extraBand.expression))
+                    return new UIValidation(UIValidation.State.ERROR, "Expression of band " + extraBand.name +
+                            " is invalid. " + errorText);
+            }
+        }
         return new UIValidation(UIValidation.State.OK, "");
+    }
+
+    private static final java.util.List<String> VALID_TYPES = java.util.Arrays.asList(
+            "int8", "uint8", "int16", "uint16", "int32", "uint32", "float32", "float64");     // no 64-bit integer bands in SNAP images
+
+    /**
+     * @return the no-data value, null for an empty or invalid text (a decimal comma is accepted)
+     */
+    static Double parseNoDataValue(final String text) {
+        if (text == null || text.trim().isEmpty() || "null".equals(text.trim())) {
+            return null;
+        }
+        try {
+            return Double.parseDouble(text.trim().replace(',', '.'));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     @Override
     public void updateParameters() {
+        if (paramBand == null) {
+            return;     // UI not created yet
+        }
 
         bandDesc.name = paramBand.getValueAsText();
-        bandDesc.type = paramBandType.getValueAsText();
+        final String type = paramBandType.getValueAsText();
+        bandDesc.type = type != null ? type.trim().toLowerCase() : null;
         bandDesc.unit = paramBandUnit.getValueAsText();
-        String noDataValueStr = paramNoDataValue.getValueAsText();
-        bandDesc.noDataValue = noDataValueStr.isEmpty() ? 0 : Double.parseDouble(noDataValueStr);
+        // empty = no no-data value; 0 would mask every real zero pixel
+        bandDesc.noDataValue = parseNoDataValue(paramNoDataValue.getValueAsText());
         bandDesc.expression = paramExpression.getValueAsText();
 
-        final BandMathsOp.BandDescriptor[] bandDescriptors = new BandMathsOp.BandDescriptor[1];
+        final BandMathsOp.BandDescriptor[] bandDescriptors = new BandMathsOp.BandDescriptor[1 + extraBandDescriptors.size()];
         bandDescriptors[0] = bandDesc;
+        for (int i = 0; i < extraBandDescriptors.size(); i++) {
+            bandDescriptors[i + 1] = extraBandDescriptors.get(i);
+        }
         paramMap.put("targetBandDescriptors", bandDescriptors);
+        paramMap.remove("targetBands");
     }
+
+    private final java.util.List<BandMathsOp.BandDescriptor> extraBandDescriptors = new java.util.ArrayList<>();
 
     private void initVariables() {
         final ParamChangeListener paramChangeListener = createParamChangeListener();
 
-        BandMathsOp.BandDescriptor[] bandDescriptors = (BandMathsOp.BandDescriptor[])paramMap.get("targetBandDescriptors");
-        if(bandDescriptors != null && bandDescriptors.length > 0) {
-            bandDesc = bandDescriptors[0];
+        Object[] bandDescriptors = (Object[])paramMap.get("targetBandDescriptors");
+        if (bandDescriptors == null)
+            bandDescriptors = (Object[])paramMap.get("targetBands");
+        if(bandDescriptors != null && bandDescriptors.length > 0 && bandDescriptors[0] instanceof BandMathsOp.BandDescriptor) {
+            bandDesc = (BandMathsOp.BandDescriptor) bandDescriptors[0];
         } else {
             bandDesc.name = "newBand";
             bandDesc.type = "float32";
@@ -148,7 +226,8 @@ public class BandMathsOpUI extends BaseOperatorUI {
         paramBandUnit.getProperties().setLabel("Band Unit"); /*I18N*/
         paramBandUnit.addParamChangeListener(paramChangeListener);
 
-        paramNoDataValue = new Parameter("bandNodataValue", bandDesc.noDataValue);
+        // a String parameter: an empty text means "no no-data value"
+        paramNoDataValue = new Parameter("bandNodataValue", bandDesc.noDataValue != null ? String.valueOf(bandDesc.noDataValue) : "");
         paramNoDataValue.getProperties().setValueSetBound(false);
         paramNoDataValue.getProperties().setLabel("No-Data Value"); /*I18N*/
         paramNoDataValue.addParamChangeListener(paramChangeListener);
@@ -268,25 +347,75 @@ public class BandMathsOpUI extends BaseOperatorUI {
         };
     }
 
-    private boolean isValidExpression() {
+    private boolean isValidExpression(final String expression) {
         errorText = "";
-        final Product[] products = getCompatibleProducts();
-        if (products == null || products.length == 0) {
+        if (expression == null || expression.trim().isEmpty()) {
+            errorText = "It is empty.";
             return false;
         }
-
-        String expression = paramExpression.getValueAsText();
-        if (expression == null || expression.length() == 0) {
-            return false;
-        }
-
         try {
-            BandArithmetic.parseExpression(expression, products, 0);
-        } catch (ParseException e) {
+            final Term term = new ParserImpl(createNamespace(expression), true).parse(expression);
+            if (!BandArithmetic.areRastersEqualInSize(term)) {
+                errorText = "Referenced rasters must be of same size";
+                return false;
+            }
+        } catch (ParseException | IllegalArgumentException e) {
             errorText = e.getMessage();
             return false;
         }
         return true;
+    }
+
+    /**
+     * The symbols BandMathsOp knows: the rasters of the source products and the variables of the graph. The operator
+     * also accepts the names of the graph's sources as prefix ({@code $sourceProduct.1.band}). These names are not
+     * known here, so any such prefix is accepted if one of the products has the raster.
+     */
+    private Namespace createNamespace(final String expression) {
+        final Set<String> prefixes = new LinkedHashSet<>();
+        final Matcher matcher = PREFIXED_NAME.matcher(expression);
+        while (matcher.find()) {
+            final String name = matcher.group();
+            for (int dot = name.indexOf('.'); dot > 0; dot = name.indexOf('.', dot + 1)) {
+                prefixes.add(name.substring(0, dot + 1));
+            }
+        }
+        final List<ProductNamespacePrefixProvider> providers = new ArrayList<>();
+        providers.add(BandArithmetic::getProductNodeNamePrefix);
+        for (String prefix : prefixes) {
+            providers.add(product -> prefix);
+        }
+        final WritableNamespace namespace = BandArithmetic.createDefaultNamespace(sourceProducts, 0,
+                providers.toArray(new ProductNamespacePrefixProvider[0]));
+        final Object variables = paramMap.get("variables");
+        if (variables instanceof BandMathsOp.Variable[]) {
+            for (BandMathsOp.Variable variable : (BandMathsOp.Variable[]) variables) {
+                registerVariable(namespace, variable);
+            }
+        }
+        return namespace;
+    }
+
+    private static void registerVariable(final WritableNamespace namespace, final BandMathsOp.Variable variable) {
+        if (variable == null || variable.name == null || variable.type == null || variable.value == null) {
+            throw new IllegalArgumentException("A variable has no name, type or value");
+        }
+        final int type = ProductData.getType(variable.type);
+        final Symbol symbol;
+        try {
+            if (ProductData.isFloatingPointType(type)) {
+                symbol = SymbolFactory.createConstant(variable.name, Double.parseDouble(variable.value));
+            } else if (ProductData.isIntType(type)) {
+                symbol = SymbolFactory.createConstant(variable.name, Long.parseLong(variable.value));
+            } else if ("boolean".equals(variable.type)) {
+                symbol = SymbolFactory.createConstant(variable.name, Boolean.parseBoolean(variable.value));
+            } else {
+                throw new IllegalArgumentException("Illegal type of variable " + variable.name + ": " + variable.type);
+            }
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid value of variable " + variable.name + ": " + variable.value, e);
+        }
+        namespace.registerSymbol(symbol);
     }
 
     private void updateUIState(String parameterName) {

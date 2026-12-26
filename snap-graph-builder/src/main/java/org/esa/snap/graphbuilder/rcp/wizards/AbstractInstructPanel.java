@@ -67,6 +67,7 @@ public abstract class AbstractInstructPanel extends WizardPanel {
         final JTextPane desciptionPane = new JTextPane();
         desciptionPane.setBackground(instructPanel1.getBackground());
         desciptionPane.setText(getDescription());
+        desciptionPane.setEditable(false);
         instructPanel1.add(desciptionPane, BorderLayout.NORTH);
         this.add(instructPanel1, BorderLayout.NORTH);
 
@@ -75,6 +76,7 @@ public abstract class AbstractInstructPanel extends WizardPanel {
         final JTextPane instructionPane = new JTextPane();
         instructionPane.setBackground(instructPanel2.getBackground());
         instructionPane.setText(getInstructions());
+        instructionPane.setEditable(false);
         instructPanel2.add(instructionPane, BorderLayout.CENTER);
         this.add(instructPanel2, BorderLayout.CENTER);
     }
